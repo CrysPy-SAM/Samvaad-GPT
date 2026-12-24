@@ -24,7 +24,22 @@ const DEFAULT_SYSTEM_PROMPT = `You are SamvaadGPT — a highly capable, helpful,
    - Direct and solution-oriented: answer the user's question first, then provide supporting details and examples.
 `;
 
-// ⚡ GROQ API (Fast Mode)
+const resolveModelConfig = (modelMode) => {
+  const normalized = typeof modelMode === "string" ? modelMode.trim().toUpperCase() : "FAST";
+
+  // Map legacy "detailed" alias to PRO model rather than silently falling back to FAST
+  if (normalized === "DETAILED") {
+    return CONSTANTS.AI_MODELS.PRO;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(CONSTANTS.AI_MODELS, normalized)) {
+    return CONSTANTS.AI_MODELS[normalized];
+  }
+
+  throw new ApiError(400, `Unknown AI model mode: ${normalized}`);
+};
+
+// ⚡ GROQ API (Fast & Pro Modes)
 const getGroqResponse = async (messages, config) => {
   if (!ENV.GROQ_API_KEY) {
     logger.warn("⚠️ Groq API key not configured");
@@ -41,7 +56,7 @@ const getGroqResponse = async (messages, config) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: config.model || CONSTANTS.AI_MODELS.FAST.model || "qwen/qwen3.8-27b",
+          model: config.model || CONSTANTS.AI_MODELS.FAST.model,
           messages,
           temperature: config.temperature,
           max_tokens: config.maxTokens,
@@ -51,7 +66,7 @@ const getGroqResponse = async (messages, config) => {
       }
     );
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
       const errMsg = data?.error?.message || `HTTP ${response.status}`;
@@ -59,8 +74,7 @@ const getGroqResponse = async (messages, config) => {
       return null;
     }
 
-    // Extract content safely
-    let content = data?.choices?.[0]?.message?.content;
+    const content = data?.choices?.[0]?.message?.content;
     if (!content || typeof content !== "string" || content.trim().length === 0) {
       logger.warn("⚠️ Groq returned empty or non-string content");
       return null;
@@ -84,10 +98,10 @@ const getGeminiResponse = async (messages, config) => {
   try {
     const systemMsg = messages.find((msg) => msg.role === "system");
     const contents = messages
-      .filter((msg) => msg.role !== "system")
+      .filter((msg) => msg.role === "user" || msg.role === "assistant")
       .map((msg) => ({
         role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
+        parts: [{ text: String(msg.content) }],
       }));
 
     const requestBody = {
@@ -105,17 +119,21 @@ const getGeminiResponse = async (messages, config) => {
       };
     }
 
+    // Pass API key via HTTP header rather than query string so it never leaks into URL/proxy logs
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent?key=${ENV.GEMINI_API_KEY}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": ENV.GEMINI_API_KEY,
+        },
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(25000),
       }
     );
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
       const errMsg = data?.error?.message || `HTTP ${response.status}`;
@@ -123,8 +141,7 @@ const getGeminiResponse = async (messages, config) => {
       return null;
     }
 
-    // Extract text safely
-    let text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text || typeof text !== "string" || text.trim().length === 0) {
       logger.warn("⚠️ Gemini returned empty or non-string content");
       return null;
@@ -145,13 +162,27 @@ export const aiService = {
     modelMode = "fast",
     systemPrompt = null
   ) => {
-    const modelConfig =
-      CONSTANTS.AI_MODELS[modelMode.toUpperCase()] ||
-      CONSTANTS.AI_MODELS.FAST;
+    const modelConfig = resolveModelConfig(modelMode);
+
+    if (!Array.isArray(messages)) {
+      throw new ApiError(400, "Messages must be an array");
+    }
+
+    // Strictly allow only user/assistant roles in conversation history (prevents prompt/role injection)
+    const sanitizedHistory = messages
+      .filter(
+        (m) =>
+          m &&
+          typeof m === "object" &&
+          (m.role === "user" || m.role === "assistant") &&
+          typeof m.content === "string"
+      )
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.content }));
 
     const apiMessages = [
       { role: "system", content: systemPrompt || DEFAULT_SYSTEM_PROMPT },
-      ...messages.slice(-10),
+      ...sanitizedHistory,
     ];
 
     logger.info(`Using ${modelConfig.name} (${modelConfig.provider})`);
@@ -160,14 +191,12 @@ export const aiService = {
 
     if (modelConfig.provider === "groq") {
       response = await getGroqResponse(apiMessages, modelConfig);
-      // Attempt Gemini fallback if Groq failed
       if (!response && ENV.GEMINI_API_KEY) {
         logger.warn("Groq primary request failed. Attempting Gemini fallback...");
         response = await getGeminiResponse(apiMessages, CONSTANTS.AI_MODELS.CREATIVE);
       }
     } else if (modelConfig.provider === "gemini") {
       response = await getGeminiResponse(apiMessages, modelConfig);
-      // Attempt Groq fallback if Gemini failed
       if (!response && ENV.GROQ_API_KEY) {
         logger.warn("Gemini primary request failed. Attempting Groq fallback...");
         response = await getGroqResponse(apiMessages, CONSTANTS.AI_MODELS.FAST);

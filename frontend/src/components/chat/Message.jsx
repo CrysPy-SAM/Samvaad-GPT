@@ -15,9 +15,14 @@ const CodeBlock = ({ language, value, darkMode }) => {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(value)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   const cleanLang = (language || "code").toLowerCase().trim();
@@ -110,6 +115,19 @@ export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
     return () => clearInterval(interval);
   }, [content, isUser, isLatest]);
 
+  // 🧹 Cancel speech synthesis if message unmounts or content changes
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [content]);
+
   // 🔊 Text-to-speech
   const speak = (text) => {
     if (!("speechSynthesis" in window)) return;
@@ -125,15 +143,21 @@ export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
     utter.pitch = 1;
     utter.onstart = () => setIsSpeaking(true);
     utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utter);
   };
 
   // 📋 Copy entire message
   const handleCopyMessage = (text) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -324,11 +348,26 @@ export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
                       );
                     },
 
-                    // Links
+                    // Links (strictly restrict to safe protocols)
                     a({ href, children }) {
+                      const rawHref = typeof href === "string" ? href.trim() : "";
+                      let isSafeUrl = false;
+                      try {
+                        if (rawHref.startsWith("#")) {
+                          isSafeUrl = true;
+                        } else {
+                          const parsed = new URL(rawHref, window.location.origin);
+                          isSafeUrl = ["http:", "https:", "mailto:"].includes(parsed.protocol);
+                        }
+                      } catch {
+                        isSafeUrl = false;
+                      }
+                      if (!isSafeUrl) {
+                        return <span className="underline decoration-dotted">{children}</span>;
+                      }
                       return (
                         <a
-                          href={href}
+                          href={rawHref}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-blue-500 hover:text-blue-400 underline underline-offset-2 transition-colors font-medium"

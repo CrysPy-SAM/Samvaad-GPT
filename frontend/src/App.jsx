@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Header } from "./components/layout/Header";
 import { ChatArea } from "./components/chat/ChatArea";
@@ -12,18 +12,34 @@ import { fileAPI } from "./api/file.api";
 import { chatAPI } from "./api/chat.api";
 import { APP_CONFIG, STORAGE_KEYS } from "./utils/constants";
 
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = [
+  ".pdf",
+  ".txt",
+  ".md",
+  ".csv",
+  ".js",
+  ".json",
+  ".py",
+  ".jpg",
+  ".jpeg",
+  ".png",
+];
+
+const sanitizeDisplayFilename = (name) =>
+  String(name || "file").replace(/[\r\n`*_<>]/g, "_").slice(0, 120);
+
 function App() {
-  // ✅ Auth + Theme Hooks
   const { isGuest, user, logout } = useAuth();
   const { darkMode, toggleTheme } = useTheme();
 
-  // ✅ Chat State Management
   const {
     threads,
     currentThreadId,
     messages,
     isLoading,
-    fetchThreads,
+    error,
+    setError,
     loadThread,
     sendMessage,
     deleteThread,
@@ -32,7 +48,6 @@ function App() {
     clearChat,
   } = useChat();
 
-  // 📱 Mobile responsiveness state (sidebar defaults to closed on mobile, open on desktop)
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : false
   );
@@ -43,27 +58,24 @@ function App() {
   const [showLoginPopup, setShowLoginPopup] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
-  // Resize listener to handle viewport transitions
+  // Resize listener without stale closure or re-subscribing on sidebar toggle
   useEffect(() => {
     const handleResize = () => {
       const mobile = window.innerWidth < 768;
       setIsMobile(mobile);
-      // Auto-collapse sidebar when transitioning from desktop to mobile
-      if (mobile && isSidebarOpen) {
+      if (mobile) {
         setIsSidebarOpen(false);
       }
     };
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [isSidebarOpen]);
+  }, []);
 
-  // ✅ Model Mode
   const [selectedModel, setSelectedModel] = useLocalStorage(
     STORAGE_KEYS.MODEL_MODE,
     "fast"
   );
 
-  // ✅ Guest User Storage (Strictly isolated to guest mode)
   const [guestMessages, setGuestMessages, clearGuestMessages] = useLocalStorage(
     STORAGE_KEYS.GUEST_MESSAGES,
     []
@@ -76,19 +88,16 @@ function App() {
   // 🛡️ Strict Isolation: Guest chats NEVER leak into logged-in user account or vice-versa
   useEffect(() => {
     if (isGuest) {
-      // In guest mode, only restore temporary guest messages if no authenticated thread is open
       if (!user && !currentThreadId && guestMessages && guestMessages.length > 0) {
         setMessages(guestMessages);
       } else {
         setMessages([]);
       }
     } else {
-      // User is LOGGED IN: Immediately clear all guest session messages and count
       clearGuestMessages();
       clearGuestCount();
-      resetChat();
-      fetchThreads();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGuest, user]);
 
   // Keep guest storage in sync ONLY during genuine unauthenticated guest sessions
@@ -100,7 +109,15 @@ function App() {
         clearGuestMessages();
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, isGuest, user, currentThreadId]);
+
+  const handleClearGuestChat = useCallback(() => {
+    setMessages([]);
+    clearGuestMessages();
+    clearGuestCount();
+    setError(null);
+  }, [setMessages, clearGuestMessages, clearGuestCount, setError]);
 
   // 🧹 Immediate cleanup listener on session termination / logout
   useEffect(() => {
@@ -112,7 +129,7 @@ function App() {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
           window.speechSynthesis.cancel();
-        } catch (e) {
+        } catch {
           // ignore
         }
       }
@@ -124,6 +141,7 @@ function App() {
       window.removeEventListener("auth:logout", handleLogoutEvent);
       window.removeEventListener("auth:session_expired", handleLogoutEvent);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ⚙️ Handle model change
@@ -134,7 +152,7 @@ function App() {
       try {
         await chatAPI.updateModelPreference(modelMode);
       } catch (err) {
-        console.error("Failed to update model preference:", err);
+        setError(err.response?.data?.error || "Failed to update model preference");
       }
     }
 
@@ -158,6 +176,7 @@ function App() {
     }
 
     setInputMessage("");
+    setError(null);
 
     try {
       const data = await sendMessage(text, selectedModel);
@@ -169,11 +188,15 @@ function App() {
         }
       }
     } catch (err) {
-      console.error("Error sending message:", err);
+      // Restore draft input so user never loses what they typed
+      setInputMessage(text);
+      if (isGuest && err.response?.status === 429) {
+        setShowLoginPopup(true);
+      }
     }
   };
 
-  // 📂 Handle file upload
+  // 📂 Handle file upload with client-side size & extension validation
   const handleFileUpload = async (file) => {
     if (!file) return;
 
@@ -182,20 +205,39 @@ function App() {
       return;
     }
 
+    const safeName = sanitizeDisplayFilename(file.name);
+    const dotIndex = file.name.lastIndexOf(".");
+    const ext = dotIndex >= 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+
+    if (!ALLOWED_UPLOAD_EXTENSIONS.includes(ext)) {
+      setError(
+        "Unsupported file type. Allowed: PDF, TXT, MD, CSV, JS, JSON, PY, JPG, PNG"
+      );
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError("File exceeds the maximum allowed size (10MB).");
+      return;
+    }
+
     setIsAnalyzing(true);
+    setError(null);
     try {
       const data = await fileAPI.analyzeFile(file);
       const fileMsg = {
         role: "assistant",
-        content: `📄 **File Analysis: ${file.name}**\n\n${data.analysis}`,
+        content: `📄 **File Analysis: ${safeName}**\n\n${data.analysis}`,
         timestamp: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, fileMsg]);
     } catch (err) {
-      console.error("File upload error:", err);
+      const friendlyError =
+        err.response?.data?.error || err.message || "Failed to analyze file";
+      setError(friendlyError);
       const errorMsg = {
         role: "assistant",
-        content: `⚠️ Failed to analyze file: ${err.message}`,
+        content: `⚠️ Failed to analyze file: ${friendlyError}`,
         timestamp: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, errorMsg]);
@@ -204,7 +246,7 @@ function App() {
     }
   };
 
-  // 🆕 Create / Reset to new chat (instant, no clutter in DB)
+  // 🆕 Create / Reset to new chat
   const handleNewChat = () => {
     if (isGuest) {
       if (guestMessages && guestMessages.length > 0) {
@@ -220,19 +262,12 @@ function App() {
     }
   };
 
-  // 🧹 Clear guest messages
-  const handleClearGuestChat = () => {
-    setMessages([]);
-    clearGuestMessages();
-    clearGuestCount();
-  };
-
   // 🚪 Clean Logout with complete state, storage, and audio cleanup
   const handleLogout = async () => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
-      } catch (e) {
+      } catch {
         // safe ignore
       }
     }
@@ -323,6 +358,23 @@ function App() {
           } border-t px-2.5 sm:px-6 py-2 sm:py-3.5 backdrop-blur-md`}
         >
           <div className="max-w-3xl mx-auto space-y-2 sm:space-y-3">
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs sm:text-sm bg-red-500/10 border border-red-500/30 text-red-400"
+              >
+                <span className="truncate">{error}</span>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="text-red-300 hover:text-white font-semibold shrink-0 cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             <MessageInput
               value={inputMessage}
               onChange={setInputMessage}

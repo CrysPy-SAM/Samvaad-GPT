@@ -73,7 +73,7 @@ describe("AI Service & File Upload Tests", () => {
     assert.match(res.body.error, /No file uploaded/i);
   });
 
-  it("File Upload Validation: rejects unauthorized file types (e.g. .exe / binary)", async () => {
+  it("File Upload Validation: rejects unauthorized file types (e.g. .exe / binary) with HTTP 400", async () => {
     const res = await request(app)
       .post("/api/file/analyze")
       .set("Authorization", `Bearer ${token}`)
@@ -82,7 +82,33 @@ describe("AI Service & File Upload Tests", () => {
         contentType: "application/x-msdownload",
       });
 
-    assert.ok(res.status === 400 || res.status === 500);
+    assert.equal(res.status, 400);
     assert.match(res.body.error, /Unsupported file type/i);
+  });
+
+  it("File Upload Security: rejects spoofed PDF with invalid magic bytes", async () => {
+    const res = await request(app)
+      .post("/api/file/analyze")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("not actually a pdf file"), {
+        filename: "fake.pdf",
+        contentType: "application/pdf",
+      });
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Invalid PDF file signature/i);
+  });
+
+  it("File Upload Security: rejects binary content spoofed as text/plain", async () => {
+    const res = await request(app)
+      .post("/api/file/analyze")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), {
+        filename: "sneaky.txt",
+        contentType: "text/plain",
+      });
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /binary/i);
   });
 });

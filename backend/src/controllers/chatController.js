@@ -4,7 +4,31 @@ import User from "../models/User.js";
 import { v4 as uuidv4 } from "uuid";
 import { ApiError } from "../utils/response.js";
 import { aiService } from "../services/aiService.js";
+import { CONSTANTS } from "../config/constants.js";
 import { logger } from "../utils/logger.js";
+
+const validateTitle = (title) => {
+  if (title === undefined || title === null) return null;
+  if (typeof title !== "string") {
+    throw new ApiError(400, "Thread title must be a string");
+  }
+  const trimmed = title.trim();
+  if (trimmed.length > 200) {
+    throw new ApiError(400, "Thread title cannot exceed 200 characters");
+  }
+  return trimmed;
+};
+
+const validateModelMode = (modelMode) => {
+  if (modelMode === undefined || modelMode === null) return null;
+  if (
+    typeof modelMode !== "string" ||
+    !CONSTANTS.VALID_MODEL_MODES.includes(modelMode)
+  ) {
+    throw new ApiError(400, "Invalid model mode");
+  }
+  return modelMode;
+};
 
 export const chatController = {
   // ✅ Get all threads for user (optimized: excludes full message history from wire)
@@ -13,8 +37,9 @@ export const chatController = {
       const userId = req.user?.id || req.user?._id;
       if (!userId) throw new ApiError(401, "Unauthorized");
 
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
+      // Clamp pagination strictly to prevent negative $skip or unbounded $limit DoS
+      const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
       const skip = (page - 1) * limit;
 
       const userObjectId = mongoose.Types.ObjectId.isValid(userId)
@@ -100,15 +125,17 @@ export const chatController = {
       const userId = req.user?.id || req.user?._id;
       if (!userId) throw new ApiError(401, "Unauthorized");
 
-      // Get user's preferred model
-      const user = await User.findById(userId);
-      const preferredModel = modelMode || user?.preferences?.aiModel || "fast";
+      const validatedTitle = validateTitle(title);
+      const validatedModel = validateModelMode(modelMode);
+
+      const user = await User.findById(userId).select("preferences.aiModel");
+      const preferredModel = validatedModel || user?.preferences?.aiModel || "fast";
 
       const threadId = uuidv4();
 
       const thread = new Thread({
         threadId,
-        title: title?.trim() || "New Chat",
+        title: validatedTitle || "New Chat",
         messages: [],
         userId,
         settings: {
@@ -138,20 +165,23 @@ export const chatController = {
       const userId = req.user?.id || req.user?._id;
       if (!userId) throw new ApiError(401, "Unauthorized");
 
+      const validatedTitle = validateTitle(title);
+      const validatedModel = validateModelMode(modelMode);
+
       const updateData = { updatedAt: new Date() };
-      
-      if (title && title.trim().length > 0) {
-        updateData.title = title.trim();
+
+      if (validatedTitle && validatedTitle.length > 0) {
+        updateData.title = validatedTitle;
       }
-      
-      if (modelMode) {
-        updateData["settings.model"] = modelMode;
+
+      if (validatedModel) {
+        updateData["settings.model"] = validatedModel;
       }
 
       const thread = await Thread.findOneAndUpdate(
         { threadId, userId },
-        updateData,
-        { new: true }
+        { $set: updateData },
+        { new: true, runValidators: true }
       );
 
       if (!thread) throw new ApiError(404, "Thread not found");
@@ -191,20 +221,23 @@ export const chatController = {
   // ✅ Send message (guest + logged-in) with model selection
   sendMessage: async (req, res, next) => {
     try {
-      const { threadId, message, isGuest, modelMode } = req.body;
+      const { threadId, message, modelMode } = req.body;
       const userId = req.user?.id || req.user?._id;
       const isAuthenticated = Boolean(userId);
 
-      if (!message || message.trim().length === 0) {
+      if (typeof message !== "string" || message.trim().length === 0) {
         throw new ApiError(400, "Message content is required");
       }
+
+      const trimmedMessage = message.trim();
+      const validatedModel = validateModelMode(modelMode);
 
       // 🌐 Guest Chat Flow
       if (!isAuthenticated) {
         logger.info("Guest AI Request");
 
-        const conversation = [{ role: "user", content: message }];
-        const selectedModel = modelMode || "fast";
+        const conversation = [{ role: "user", content: trimmedMessage }];
+        const selectedModel = validatedModel || "fast";
         const assistantReply = await aiService.getAIResponse(
           conversation,
           selectedModel
@@ -224,17 +257,27 @@ export const chatController = {
       // 👤 Logged-in Chat Flow
       let thread;
       if (threadId) {
+        if (typeof threadId !== "string") {
+          throw new ApiError(400, "Invalid thread ID format");
+        }
         thread = await Thread.findOne({ threadId, userId });
         if (!thread) throw new ApiError(404, "Thread not found. Please create a thread first.");
+        if (thread.messages.length >= 999) {
+          throw new ApiError(
+            400,
+            "This thread has reached the maximum message limit (1000). Please start a new chat."
+          );
+        }
       } else {
         // Auto-create thread for logged-in user on first message
         const newThreadId = uuidv4();
-        const user = await User.findById(userId);
-        const preferredModel = modelMode || user?.preferences?.aiModel || "fast";
+        const user = await User.findById(userId).select("preferences.aiModel");
+        const preferredModel = validatedModel || user?.preferences?.aiModel || "fast";
 
         thread = new Thread({
           threadId: newThreadId,
-          title: message.trim().slice(0, 45) + (message.trim().length > 45 ? "..." : ""),
+          title:
+            trimmedMessage.slice(0, 45) + (trimmedMessage.length > 45 ? "..." : ""),
           messages: [],
           userId,
           settings: {
@@ -243,39 +286,42 @@ export const chatController = {
         });
       }
 
-      // Save user message
-      const userMessage = { role: "user", content: message.trim() };
+      // Save user message only in memory until AI succeeds
+      const userMessage = { role: "user", content: trimmedMessage };
       thread.messages.push(userMessage);
 
-      const conversationHistory = thread.messages.map((msg) => ({
-        role: msg.role,
-        content: msg.content,
-      }));
+      const conversationHistory = thread.messages
+        .filter((msg) => msg.role === "user" || msg.role === "assistant")
+        .map((msg) => ({
+          role: msg.role,
+          content: msg.content,
+        }));
 
       // Get model preference (from request, thread, or user)
-      let selectedModel = modelMode || thread.settings?.model;
-      if (!selectedModel) {
-        const user = await User.findById(userId);
+      let selectedModel = validatedModel || thread.settings?.model;
+      if (!selectedModel || !CONSTANTS.VALID_MODEL_MODES.includes(selectedModel)) {
+        const user = await User.findById(userId).select("preferences.aiModel");
         selectedModel = user?.preferences?.aiModel || "fast";
       }
 
-      // Get AI response
+      // Get AI response (throws ApiError(503) on failure — never saved to DB)
       const assistantReply = await aiService.getAIResponse(
         conversationHistory,
         selectedModel
       );
-      const assistantMessage = { 
-        role: "assistant", 
-        content: assistantReply,
+      const assistantMessage = {
+        role: "assistant",
+        content: assistantReply.slice(0, 32000),
         metadata: {
           model: selectedModel,
-        }
+        },
       };
       thread.messages.push(assistantMessage);
 
       // Auto title generation if thread has default title
       if (thread.title === "New Chat" && thread.messages.length >= 2) {
-        thread.title = message.trim().slice(0, 45) + (message.trim().length > 45 ? "..." : "");
+        thread.title =
+          trimmedMessage.slice(0, 45) + (trimmedMessage.length > 45 ? "..." : "");
       }
 
       thread.updatedAt = new Date();
@@ -287,7 +333,9 @@ export const chatController = {
         success: true,
         message: {
           role: "assistant",
-          content: assistantReply,
+          content: assistantMessage.content,
+          timestamp: new Date(),
+          metadata: { model: selectedModel },
         },
         threadId: thread.threadId,
         title: thread.title,
@@ -307,7 +355,7 @@ export const chatController = {
 
       const thread = await Thread.findOneAndUpdate(
         { threadId, userId },
-        { messages: [], updatedAt: new Date() },
+        { $set: { messages: [], updatedAt: new Date() } },
         { new: true }
       );
 
@@ -343,15 +391,18 @@ export const chatController = {
       const userId = req.user?.id || req.user?._id;
       if (!userId) throw new ApiError(401, "Unauthorized");
 
-      if (!["fast", "pro", "creative", "detailed"].includes(modelMode)) {
+      const validatedModel = validateModelMode(modelMode);
+      if (!validatedModel) {
         throw new ApiError(400, "Invalid model mode");
       }
 
       const user = await User.findByIdAndUpdate(
         userId,
-        { "preferences.aiModel": modelMode },
-        { new: true }
+        { $set: { "preferences.aiModel": validatedModel } },
+        { new: true, runValidators: true }
       );
+
+      if (!user) throw new ApiError(404, "User not found");
 
       res.status(200).json({
         success: true,

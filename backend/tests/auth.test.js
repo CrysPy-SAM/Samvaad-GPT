@@ -75,6 +75,20 @@ describe("Authentication & Session Security Tests", () => {
 
     assert.equal(resShortPass.status, 400);
     assert.match(resShortPass.body.error, /password must be at least 6 characters/i);
+
+    const resWhitespaceName = await request(app)
+      .post("/api/auth/register")
+      .send({ name: "   ", email: "space@test-samvaad.internal", password: "validPassword123" });
+
+    assert.equal(resWhitespaceName.status, 400);
+  });
+
+  it("Type Confusion Defense: rejects non-string email/password payloads cleanly with 400", async () => {
+    const res = await request(app)
+      .post("/api/auth/register")
+      .send({ name: ["Alice"], email: { $ne: "" }, password: 123456 });
+
+    assert.equal(res.status, 400);
   });
 
   it("OTP Validation: rejects invalid phone numbers and malformed OTP codes", async () => {

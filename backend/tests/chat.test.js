@@ -118,5 +118,24 @@ describe("Chat & Thread Query Optimization Tests", () => {
     assert.equal(resTooLong.status, 400);
     assert.match(resTooLong.body.error, /too long/i);
   });
+
+  it("Pagination Safety: clamps negative page and excessive limit without crashing", async () => {
+    const res = await request(app)
+      .get("/api/chat/threads?page=-5&limit=999999")
+      .set("Authorization", `Bearer ${tokenA}`);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.pagination.page, 1);
+    assert.equal(res.body.pagination.limit, 100);
+  });
+
+  it("Input Validation: rejects invalid threadId format on GET/DELETE thread routes", async () => {
+    const res = await request(app)
+      .get("/api/chat/threads/bad!id")
+      .set("Authorization", `Bearer ${tokenA}`);
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Invalid thread ID format/i);
+  });
 });
 

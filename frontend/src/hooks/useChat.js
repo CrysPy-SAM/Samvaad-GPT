@@ -10,14 +10,20 @@ export const useChat = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const abortControllerRef = useRef(null);
+  const loadRequestIdRef = useRef(0);
+
+  const abortInFlight = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    loadRequestIdRef.current += 1;
+  }, []);
 
   // 🧹 Robust event listener for immediate session cleanup on logout / expiration
   useEffect(() => {
     const handleLogoutCleanup = () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-        abortControllerRef.current = null;
-      }
+      abortInFlight();
       setThreads([]);
       setMessages([]);
       setCurrentThreadId(null);
@@ -32,15 +38,24 @@ export const useChat = () => {
       window.removeEventListener("auth:logout", handleLogoutCleanup);
       window.removeEventListener("auth:session_expired", handleLogoutCleanup);
     };
-  }, []);
+  }, [abortInFlight]);
+
+  const fetchThreads = useCallback(async () => {
+    if (isGuest) return;
+
+    try {
+      setError(null);
+      const data = await chatAPI.getThreads();
+      setThreads(data.threads || []);
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Failed to load chats");
+      console.error("Error fetching threads:", err);
+    }
+  }, [isGuest]);
 
   // 🔄 Handle guest vs logged-in state transitions cleanly
   useEffect(() => {
-    // Whenever auth state switches, reset the active conversation and abort ongoing requests
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    abortInFlight();
     setMessages([]);
     setCurrentThreadId(null);
     setError(null);
@@ -51,60 +66,59 @@ export const useChat = () => {
     } else {
       fetchThreads();
     }
-  }, [isGuest]);
+  }, [isGuest, abortInFlight, fetchThreads]);
 
-  const fetchThreads = useCallback(async () => {
-    if (isGuest) return;
+  const loadThread = useCallback(
+    async (threadId) => {
+      if (!threadId) return;
+      abortInFlight();
+      const reqId = loadRequestIdRef.current;
 
-    try {
-      setError(null);
-      const data = await chatAPI.getThreads();
-      setThreads(data.threads || []);
-    } catch (err) {
-      setError(err.message);
-      console.error("Error fetching threads:", err);
-    }
-  }, [isGuest]);
+      try {
+        setError(null);
+        setIsLoading(true);
+        const data = await chatAPI.getThread(threadId);
+        // Ignore stale responses if the user switched threads rapidly
+        if (loadRequestIdRef.current !== reqId) return;
+        setCurrentThreadId(threadId);
+        setMessages(data.messages || []);
+      } catch (err) {
+        if (loadRequestIdRef.current !== reqId) return;
+        setError(err.response?.data?.error || err.message || "Failed to load thread");
+        console.error("Error loading thread:", err);
+      } finally {
+        if (loadRequestIdRef.current === reqId) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [abortInFlight]
+  );
 
-  const loadThread = useCallback(async (threadId) => {
-    try {
-      setError(null);
-      setIsLoading(true);
-      const data = await chatAPI.getThread(threadId);
-      setCurrentThreadId(threadId);
-      setMessages(data.messages || []);
-    } catch (err) {
-      setError(err.message);
-      console.error("Error loading thread:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const createThread = useCallback(
+    async (title = "New Chat", modelMode = "fast") => {
+      try {
+        setError(null);
+        const data = await chatAPI.createThread(title, modelMode);
+        setCurrentThreadId(data.threadId);
+        setMessages([]);
+        await fetchThreads();
+        return data.threadId;
+      } catch (err) {
+        setError(err.response?.data?.error || err.message || "Failed to create thread");
+        console.error("Error creating thread:", err);
+        return null;
+      }
+    },
+    [fetchThreads]
+  );
 
-  const createThread = useCallback(async (title = "New Chat", modelMode = "fast") => {
-    try {
-      setError(null);
-      const data = await chatAPI.createThread(title, modelMode);
-      setCurrentThreadId(data.threadId);
-      setMessages([]);
-      await fetchThreads();
-      return data.threadId;
-    } catch (err) {
-      setError(err.message);
-      console.error("Error creating thread:", err);
-      return null;
-    }
-  }, [fetchThreads]);
-
-  // 💬 Send message with optimistic update, abort controller, & auto-thread association
+  // 💬 Send message with optimistic update, abort controller, & error rollback notice
   const sendMessage = useCallback(
     async (message, modelMode = "fast") => {
       if (!message || !message.trim()) return null;
 
-      // Abort any existing in-flight request
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      abortInFlight();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -122,7 +136,6 @@ export const useChat = () => {
         // Optimistically add user message to conversation
         setMessages((prev) => [...prev, userMsg]);
 
-        // Send to backend with cancellation signal
         const data = await chatAPI.sendMessage(
           trimmedMsg,
           modelMode,
@@ -131,16 +144,13 @@ export const useChat = () => {
           controller.signal
         );
 
-        // Check if aborted before applying state
         if (controller.signal.aborted) {
           return null;
         }
 
         if (data.success && data.message) {
-          // Append assistant message
           setMessages((prev) => [...prev, data.message]);
 
-          // If logged-in user and backend created or returned a threadId
           if (!isGuest && data.threadId) {
             if (currentThreadId !== data.threadId) {
               setCurrentThreadId(data.threadId);
@@ -151,13 +161,20 @@ export const useChat = () => {
 
         return data;
       } catch (err) {
-        // If aborted intentionally (e.g. user logged out or navigated), do not treat as error
-        if (controller.signal.aborted || err.name === "CanceledError" || err.code === "ERR_CANCELED") {
+        if (
+          controller.signal.aborted ||
+          err.name === "CanceledError" ||
+          err.code === "ERR_CANCELED"
+        ) {
           return null;
         }
 
-        setError(err.message || "Failed to send message");
-        console.error("Error sending message:", err);
+        const friendlyError =
+          err.response?.data?.error || err.message || "Failed to send message";
+        setError(friendlyError);
+        // Remove the failed optimistic user message so state stays truthful
+        setMessages((prev) => prev.slice(0, -1));
+        console.error("Error sending message:", friendlyError);
         throw err;
       } finally {
         if (!controller.signal.aborted) {
@@ -165,7 +182,7 @@ export const useChat = () => {
         }
       }
     },
-    [currentThreadId, isGuest, fetchThreads]
+    [currentThreadId, isGuest, fetchThreads, abortInFlight]
   );
 
   const deleteThread = useCallback(
@@ -181,7 +198,7 @@ export const useChat = () => {
 
         await fetchThreads();
       } catch (err) {
-        setError(err.message);
+        setError(err.response?.data?.error || err.message || "Failed to delete thread");
         console.error("Error deleting thread:", err);
       }
     },
@@ -189,27 +206,21 @@ export const useChat = () => {
   );
 
   const resetChat = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    abortInFlight();
     setCurrentThreadId(null);
     setMessages([]);
     setIsLoading(false);
     setError(null);
-  }, []);
+  }, [abortInFlight]);
 
   const clearChat = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+    abortInFlight();
     setThreads([]);
     setMessages([]);
     setCurrentThreadId(null);
     setIsLoading(false);
     setError(null);
-  }, []);
+  }, [abortInFlight]);
 
   return {
     threads,
@@ -217,6 +228,7 @@ export const useChat = () => {
     messages,
     isLoading,
     error,
+    setError,
     fetchThreads,
     loadThread,
     createThread,

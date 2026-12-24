@@ -10,38 +10,44 @@ export const AuthProvider = ({ children }) => {
   const [isGuest, setIsGuest] = useState(true);
   const [loading, setLoading] = useState(true);
 
-  // ✅ Handle logout: server invalidation + client purge + audio cleanup
-  const logout = useCallback(async () => {
-    // 1. Invalidate session on server
-    try {
-      await authAPI.logout();
-    } catch (e) {
-      // Non-blocking
-    }
-
-    // 2. Cancel any running speech synthesis immediately
+  const clearClientSession = useCallback(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
-      } catch (e) {
+      } catch {
         // Safe ignore
       }
     }
 
-    // 3. Clear all authentication and conversation storage
     localStorage.removeItem(STORAGE_KEYS.USER);
     localStorage.removeItem(STORAGE_KEYS.TOKEN);
     localStorage.removeItem(STORAGE_KEYS.GUEST_MESSAGES);
     localStorage.removeItem(STORAGE_KEYS.GUEST_COUNT);
 
-    // 4. Update memory state
     setUser(null);
     setToken(null);
     setIsGuest(true);
-
-    // 5. Notify all listeners (useChat, App) to abort in-flight requests & clear state
-    window.dispatchEvent(new Event("auth:logout"));
   }, []);
+
+  // ✅ Handle logout: server invalidation + client purge + audio cleanup
+  const logout = useCallback(async () => {
+    const existingToken = localStorage.getItem(STORAGE_KEYS.TOKEN);
+
+    // 1. Invalidate session on server only if a token exists
+    if (existingToken) {
+      try {
+        await authAPI.logout();
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    // 2. Purge client state and storage
+    clearClientSession();
+
+    // 3. Notify all listeners (useChat, App) to abort in-flight requests & clear state
+    window.dispatchEvent(new Event("auth:logout"));
+  }, [clearClientSession]);
 
   // ✅ Load saved user/token from localStorage when app starts
   useEffect(() => {
@@ -50,11 +56,16 @@ export const AuthProvider = ({ children }) => {
 
     if (savedUser && savedToken) {
       try {
-        setUser(JSON.parse(savedUser));
-        setToken(savedToken);
-        setIsGuest(false);
+        const parsedUser = JSON.parse(savedUser);
+        if (parsedUser && typeof parsedUser === "object" && (parsedUser.id || parsedUser.email || parsedUser.phone)) {
+          setUser(parsedUser);
+          setToken(savedToken);
+          setIsGuest(false);
+        } else {
+          clearClientSession();
+        }
       } catch {
-        logout();
+        clearClientSession();
       }
     } else {
       setIsGuest(true);
@@ -62,19 +73,23 @@ export const AuthProvider = ({ children }) => {
 
     setLoading(false);
 
-    // Listen for session expired events from axios interceptor
+    // When backend rejects an expired/revoked token with 401, clear local state immediately
+    // without firing a pointless /auth/logout call with the rejected token.
     const handleSessionExpired = () => {
-      logout();
+      clearClientSession();
+      window.dispatchEvent(new Event("auth:logout"));
     };
 
     window.addEventListener("auth:session_expired", handleSessionExpired);
     return () => {
       window.removeEventListener("auth:session_expired", handleSessionExpired);
     };
-  }, [logout]);
+  }, [clearClientSession]);
 
   // ✅ Handle login
-  const login = (data) => {
+  const login = useCallback((data) => {
+    if (!data?.token || !data?.user) return;
+
     setUser(data.user);
     setToken(data.token);
     setIsGuest(false);
@@ -87,7 +102,7 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem(STORAGE_KEYS.GUEST_COUNT);
 
     window.dispatchEvent(new Event("auth:login"));
-  };
+  }, []);
 
   return (
     <AuthContext.Provider

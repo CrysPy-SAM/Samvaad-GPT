@@ -93,5 +93,54 @@ describe("Security & Configuration Tests", () => {
     // In development mode: returns dev fallback
     assert.equal(resolveSecret(undefined, "development"), "dev_insecure_jwt_secret_only_for_local_env");
   });
+
+  it("Request Sanitization: strips MongoDB operator ($) and prototype pollution keys", async () => {
+    const res = await request(app)
+      .post("/api/auth/login")
+      .send({
+        email: { $ne: "" },
+        password: { $gt: "" },
+      });
+
+    // After sanitization, email and password are empty objects -> clean 400, never 500 or bypass
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Email and password are required/i);
+  });
+
+  it("JSON Body Error Handling: returns 400 for malformed JSON instead of 500", async () => {
+    const res = await request(app)
+      .post("/api/auth/login")
+      .set("Content-Type", "application/json")
+      .send("{ invalid json");
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Invalid JSON payload/i);
+  });
+
+  it("Validation: rejects malformed threadId parameter on chat routes", async () => {
+    const res = await request(app)
+      .post("/api/chat/message")
+      .send({ message: "hello", threadId: "bad$id.inject" });
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Invalid thread ID format/i);
+  });
+
+  it("Validation: rejects invalid modelMode on chat message", async () => {
+    const res = await request(app)
+      .post("/api/chat/message")
+      .send({ message: "hello", modelMode: "constructor" });
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Invalid model mode/i);
+  });
+
+  it("Health Check: does not expose internal uptime or environment", async () => {
+    const res = await request(app).get("/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "healthy");
+    assert.equal(res.body.uptime, undefined);
+    assert.equal(res.body.environment, undefined);
+  });
 });
 

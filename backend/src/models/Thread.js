@@ -10,7 +10,7 @@ const MessageSchema = new mongoose.Schema({
     content: {
         type: String,
         required: true,
-        maxlength: 10000
+        maxlength: 32000
     },
     timestamp: {
         type: Date,
@@ -155,19 +155,22 @@ ThreadSchema.statics.findRecent = function(userId, limit = 20, includeArchived =
         .lean();
 };
 
-// 🔧 Static method to search threads
+// 🔧 Static method to search threads (with regex escaping to prevent ReDoS)
 ThreadSchema.statics.searchThreads = function(userId, searchQuery, limit = 20) {
+    const safeQuery = String(searchQuery || "").slice(0, 200);
+    const escapedQuery = safeQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 20));
     return this.find({
         userId,
         $or: [
-            { title: { $regex: searchQuery, $options: "i" } },
-            { "messages.content": { $regex: searchQuery, $options: "i" } },
-            { tags: { $in: [searchQuery.toLowerCase()] } }
+            { title: { $regex: escapedQuery, $options: "i" } },
+            { "messages.content": { $regex: escapedQuery, $options: "i" } },
+            { tags: { $in: [safeQuery.toLowerCase()] } }
         ],
         archived: false
     })
     .sort({ updatedAt: -1 })
-    .limit(limit)
+    .limit(safeLimit)
     .lean();
 };
 

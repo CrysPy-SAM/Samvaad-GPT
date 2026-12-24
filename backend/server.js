@@ -6,6 +6,8 @@ import { connectDB, disconnectDB } from "./src/config/database.js";
 import { ENV } from "./src/config/env.js";
 import { logger } from "./src/utils/logger.js";
 import { errorHandler, notFoundHandler } from "./src/middleware/errorHandler.js";
+import { sanitizeRequest } from "./src/middleware/sanitize.js";
+import { ApiError } from "./src/utils/response.js";
 
 import listEndpoints from "express-list-endpoints";
 
@@ -23,6 +25,7 @@ app.set("trust proxy", 1);
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    referrerPolicy: { policy: "no-referrer" },
   })
 );
 
@@ -55,8 +58,8 @@ app.use(
         return callback(null, true);
       }
 
-      logger.warn(`🚫 Blocked unauthorized CORS request from origin: ${origin}`);
-      return callback(new Error(`Origin ${origin} not allowed by CORS policy`), false);
+      logger.warn("🚫 Blocked unauthorized CORS request");
+      return callback(new ApiError(403, "Origin not allowed by CORS policy"), false);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -87,9 +90,12 @@ app.use("/auth/", limiter);
 app.use("/chat/", limiter);
 app.use("/file/", limiter);
 
-// Body Parser
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+// Body Parser (tight limits for JSON APIs; file uploads use multer multipart limits)
+app.use(express.json({ limit: "100kb" }));
+app.use(express.urlencoded({ extended: true, limit: "100kb" }));
+
+// 🛡️ Strip MongoDB operator keys ($) and prototype-pollution keys
+app.use(sanitizeRequest);
 
 // Request Logging (Development)
 if (ENV.NODE_ENV === "development") {
@@ -99,13 +105,11 @@ if (ENV.NODE_ENV === "development") {
   });
 }
 
-// Health Check
+// Health Check (minimal non-sensitive payload)
 app.get("/health", (req, res) => {
   res.status(200).json({
     status: "healthy",
     timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
-    environment: ENV.NODE_ENV,
   });
 });
 
@@ -123,39 +127,48 @@ app.use("/file", fileRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
+let server = null;
+
 // Graceful Shutdown
-process.on("SIGTERM", async () => {
-  logger.info("SIGTERM received. Shutting down gracefully...");
+const shutdown = async (signal) => {
+  logger.info(`${signal} received. Shutting down gracefully...`);
+  if (server) {
+    server.close();
+  }
   await disconnectDB();
   process.exit(0);
-});
+};
 
-process.on("SIGINT", async () => {
-  logger.info("SIGINT received. Shutting down gracefully...");
-  await disconnectDB();
-  process.exit(0);
-});
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
 
-// Uncaught error handlers
+// Uncaught error handlers (exit cleanly on uncaughtException rather than running in corrupted state)
 process.on("uncaughtException", (err) => {
   logger.error("Uncaught Exception:", err);
+  if (ENV.NODE_ENV === "production") {
+    process.exit(1);
+  }
 });
 
-process.on("unhandledRejection", (reason, promise) => {
+process.on("unhandledRejection", (reason) => {
   logger.error("Unhandled Rejection:", reason);
 });
 
 // Start Server
 const startServer = async () => {
   try {
-    app.listen(ENV.PORT, "0.0.0.0", () => {
+    server = app.listen(ENV.PORT, "0.0.0.0", () => {
       logger.success(`Server running on port ${ENV.PORT}`);
       logger.info(`Environment: ${ENV.NODE_ENV}`);
-      logger.info(`Health check: http://localhost:${ENV.PORT}/health`);
+      if (ENV.NODE_ENV === "development") {
+        logger.info(`Health check: http://localhost:${ENV.PORT}/health`);
+      }
     });
 
-    console.log("🔍 Registered routes:");
-    console.table(listEndpoints(app));
+    if (ENV.NODE_ENV === "development") {
+      console.log("🔍 Registered routes:");
+      console.table(listEndpoints(app));
+    }
 
     // Connect to database without blocking server listening
     await connectDB();

@@ -42,6 +42,10 @@ const userSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  tokenVersion: {
+    type: Number,
+    default: 0
+  },
   createdAt: {
     type: Date,
     default: Date.now,
@@ -58,8 +62,19 @@ userSchema.pre("save", async function(next) {
 
 // 🧠 Compare passwords
 userSchema.methods.comparePassword = async function(candidate) {
-  if (!this.password) return false;
+  if (!this.password || typeof candidate !== "string") return false;
   return bcrypt.compare(candidate, this.password);
 };
+
+// 🛡️ Never leak sensitive internal fields when serialized
+userSchema.set("toJSON", {
+  transform: function(doc, ret) {
+    delete ret.password;
+    delete ret.tokenInvalidatedBefore;
+    delete ret.tokenVersion;
+    delete ret.__v;
+    return ret;
+  }
+});
 
 export default mongoose.model("User", userSchema);

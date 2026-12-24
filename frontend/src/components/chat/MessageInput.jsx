@@ -109,6 +109,21 @@ export const MessageInput = ({
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+
+  // Stop active voice recognition cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   // 🎭 Dynamic Animated Typewriter Placeholder State
   const [promptIndex, setPromptIndex] = useState(0);
@@ -198,8 +213,9 @@ export const MessageInput = ({
 
   // Start/stop speech recognition
   const handleVoiceInput = async () => {
+    setVoiceError("");
     if (!SpeechRecognition) {
-      alert("Your browser doesn't support Speech Recognition. Please use Chrome.");
+      setVoiceError("Speech Recognition is not supported in this browser. Try Chrome.");
       return;
     }
 
@@ -214,9 +230,11 @@ export const MessageInput = ({
     }
 
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (err) {
-      alert("Microphone permission denied. Please allow microphone access.");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Release the permission probe track immediately before SpeechRecognition opens it
+      stream.getTracks().forEach((track) => track.stop());
+    } catch {
+      setVoiceError("Microphone permission denied. Please allow microphone access.");
       return;
     }
 
@@ -233,7 +251,7 @@ export const MessageInput = ({
     recognition.onerror = (ev) => {
       setIsListening(false);
       if (ev.error === "not-allowed" || ev.error === "security") {
-        alert("Microphone access blocked. Please enable it in browser settings.");
+        setVoiceError("Microphone access blocked. Please enable it in browser settings.");
       }
     };
 
@@ -328,6 +346,28 @@ export const MessageInput = ({
         </div>
       )}
 
+      {/* Non-blocking voice error banner */}
+      {voiceError && (
+        <div
+          role="alert"
+          className={`mb-2.5 flex items-center justify-between px-3.5 py-2 rounded-xl border text-xs ${
+            darkMode
+              ? "bg-amber-950/40 border-amber-700/50 text-amber-300"
+              : "bg-amber-50 border-amber-200 text-amber-800"
+          }`}
+        >
+          <span>{voiceError}</span>
+          <button
+            type="button"
+            onClick={() => setVoiceError("")}
+            className="ml-2 font-semibold cursor-pointer"
+            aria-label="Dismiss voice error"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* File analysis banner */}
       {isAnalyzing && (
         <div
@@ -389,6 +429,7 @@ export const MessageInput = ({
             onKeyDown={handleKeyDown}
             placeholder={displayedPlaceholder}
             disabled={isLoading || isAnalyzing || disabled}
+            maxLength={4000}
             className={`w-full bg-transparent border-0 outline-none resize-none py-1.5 px-1 sm:px-2 text-base sm:text-[15px] leading-relaxed max-h-44 ${
               darkMode
                 ? "text-gray-100 placeholder-gray-500"

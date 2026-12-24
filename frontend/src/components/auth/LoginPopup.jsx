@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { X, Loader2 } from "lucide-react";
 import { authAPI } from "../../api/auth.api";
 import { useAuth } from "../../hooks/useAuth";
@@ -21,6 +21,22 @@ export const LoginPopup = ({ onClose }) => {
     otp: "",
   });
 
+  const handleClose = () => {
+    setForm({ name: "", email: "", password: "", phone: "", otp: "" });
+    onClose();
+  };
+
+  useEffect(() => {
+    const handleEsc = (e) => {
+      if (e.key === "Escape") {
+        setForm({ name: "", email: "", password: "", phone: "", otp: "" });
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [onClose]);
+
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
     setError("");
@@ -33,13 +49,16 @@ export const LoginPopup = ({ onClose }) => {
     setError("");
 
     try {
+      const payload = isRegister
+        ? { name: form.name.trim(), email: form.email.trim(), password: form.password }
+        : { email: form.email.trim(), password: form.password };
       const data = isRegister
-        ? await authAPI.register(form)
-        : await authAPI.login(form);
+        ? await authAPI.register(payload)
+        : await authAPI.login(payload);
       login(data);
-      onClose();
+      handleClose();
     } catch (err) {
-      setError(err.response?.data?.error || err.message);
+      setError(err.response?.data?.error || err.message || "Authentication failed");
     } finally {
       setLoading(false);
     }
@@ -51,14 +70,21 @@ export const LoginPopup = ({ onClose }) => {
     setLoading(true);
     setError("");
 
-    if (!form.name.trim()) {
-      setError("Please enter your name before requesting OTP");
+    if (!form.name.trim() || form.name.trim().length < 2) {
+      setError("Please enter your name (at least 2 characters)");
+      setLoading(false);
+      return;
+    }
+
+    const digits = form.phone.replace(/\D/g, "");
+    if (digits.length < 10 || digits.length > 15) {
+      setError("Please enter a valid phone number (10 to 15 digits)");
       setLoading(false);
       return;
     }
 
     try {
-      await authAPI.sendOTP(form.phone, form.name);
+      await authAPI.sendOTP(form.phone.trim(), form.name.trim());
       setIsOTPSent(true);
     } catch (err) {
       setError(err.response?.data?.error || "Failed to send OTP");
@@ -73,10 +99,17 @@ export const LoginPopup = ({ onClose }) => {
     setLoading(true);
     setError("");
 
+    const cleanOtp = form.otp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError("Please enter a valid 6-digit OTP");
+      setLoading(false);
+      return;
+    }
+
     try {
-      const data = await authAPI.verifyOTP(form.phone, form.otp, form.name);
+      const data = await authAPI.verifyOTP(form.phone.trim(), cleanOtp, form.name.trim());
       login(data);
-      onClose();
+      handleClose();
     } catch (err) {
       setError(err.response?.data?.error || "OTP verification failed");
     } finally {
@@ -85,15 +118,20 @@ export const LoginPopup = ({ onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 flex items-center justify-center bg-black/70 backdrop-blur-sm z-50 p-3 sm:p-4">
+    <div
+      onClick={handleClose}
+      className="fixed inset-0 flex items-center justify-center bg-black/70 backdrop-blur-sm z-50 p-3 sm:p-4"
+    >
       <motion.div
+        onClick={(e) => e.stopPropagation()}
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.9, opacity: 0 }}
         className="relative w-full max-w-[380px] bg-gradient-to-b from-gray-900 to-gray-950 rounded-2xl shadow-2xl p-5 sm:p-8 text-white border border-gray-800 max-h-[92vh] overflow-y-auto"
       >
         <button
-          onClick={onClose}
+          type="button"
+          onClick={handleClose}
           className="absolute top-3 right-4 text-gray-400 hover:text-white transition p-1 cursor-pointer"
           aria-label="Close dialog"
         >
@@ -116,9 +154,11 @@ export const LoginPopup = ({ onClose }) => {
           {["phone", "email"].map((opt) => (
             <button
               key={opt}
+              type="button"
               onClick={() => {
                 setMode(opt);
                 setIsOTPSent(false);
+                setForm((prev) => ({ ...prev, password: "", otp: "" }));
                 setError("");
               }}
               className={`px-4 py-2 rounded-xl font-medium text-sm transition-all duration-200 ${
@@ -272,7 +312,7 @@ export const LoginPopup = ({ onClose }) => {
             </p>
 
             <button
-              onClick={onClose}
+              onClick={handleClose}
               type="button"
               className="text-sm text-gray-500 mt-2 hover:text-gray-300 transition"
             >
