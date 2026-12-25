@@ -8,6 +8,7 @@ export const useChat = () => {
   const [currentThreadId, setCurrentThreadId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState(null);
   const abortControllerRef = useRef(null);
   const loadRequestIdRef = useRef(0);
@@ -20,6 +21,23 @@ export const useChat = () => {
     loadRequestIdRef.current += 1;
   }, []);
 
+  // Stop the active generation immediately and finalize whatever partial text arrived
+  const stopGenerating = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+    setIsLoading(false);
+    setMessages((prev) =>
+      prev.map((msg, idx) =>
+        idx === prev.length - 1 && msg.isStreaming
+          ? { ...msg, isStreaming: false }
+          : msg
+      )
+    );
+  }, []);
+
   // 🧹 Robust event listener for immediate session cleanup on logout / expiration
   useEffect(() => {
     const handleLogoutCleanup = () => {
@@ -28,6 +46,7 @@ export const useChat = () => {
       setMessages([]);
       setCurrentThreadId(null);
       setIsLoading(false);
+      setIsStreaming(false);
       setError(null);
     };
 
@@ -60,6 +79,7 @@ export const useChat = () => {
     setCurrentThreadId(null);
     setError(null);
     setIsLoading(false);
+    setIsStreaming(false);
 
     if (isGuest) {
       setThreads([]);
@@ -77,8 +97,8 @@ export const useChat = () => {
       try {
         setError(null);
         setIsLoading(true);
+        setIsStreaming(false);
         const data = await chatAPI.getThread(threadId);
-        // Ignore stale responses if the user switched threads rapidly
         if (loadRequestIdRef.current !== reqId) return;
         setCurrentThreadId(threadId);
         setMessages(data.messages || []);
@@ -113,56 +133,121 @@ export const useChat = () => {
     [fetchThreads]
   );
 
-  // 💬 Send message with optimistic update, abort controller, & error rollback notice
-  const sendMessage = useCallback(
-    async (message, modelMode = "fast") => {
-      if (!message || !message.trim()) return null;
-
+  // Shared real-time streaming runner for both sendMessage and regenerateLastResponse
+  const runStream = useCallback(
+    async ({ message, modelMode, threadId, regenerate = false }) => {
       abortInFlight();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      try {
-        setError(null);
-        setIsLoading(true);
+      const trimmedMsg = message.trim();
+      const streamPlaceholder = {
+        role: "assistant",
+        content: "",
+        timestamp: new Date().toISOString(),
+        metadata: { model: modelMode },
+        isStreaming: true,
+      };
 
-        const trimmedMsg = message.trim();
+      setError(null);
+      setIsLoading(true);
+      setIsStreaming(false);
+
+      if (regenerate) {
+        // Replace trailing assistant bubble with fresh streaming placeholder
+        setMessages((prev) => {
+          const base =
+            prev.length > 0 && prev[prev.length - 1].role === "assistant"
+              ? prev.slice(0, -1)
+              : prev;
+          return [...base, streamPlaceholder];
+        });
+      } else {
         const userMsg = {
           role: "user",
           content: trimmedMsg,
           timestamp: new Date().toISOString(),
         };
+        setMessages((prev) => [...prev, userMsg, streamPlaceholder]);
+      }
 
-        // Optimistically add user message to conversation
-        setMessages((prev) => [...prev, userMsg]);
+      let receivedAnyToken = false;
+      let resolvedThreadId = threadId;
 
-        const data = await chatAPI.sendMessage(
-          trimmedMsg,
+      try {
+        const donePayload = await chatAPI.streamMessage({
+          message: trimmedMsg,
           modelMode,
-          currentThreadId,
+          threadId,
           isGuest,
-          controller.signal
-        );
+          regenerate,
+          signal: controller.signal,
+          onMeta: (meta) => {
+            if (!isGuest && meta.threadId) {
+              resolvedThreadId = meta.threadId;
+              setCurrentThreadId(meta.threadId);
+            }
+          },
+          onToken: (token) => {
+            if (controller.signal.aborted) return;
+            if (!receivedAnyToken) {
+              receivedAnyToken = true;
+              setIsStreaming(true);
+            }
+            setMessages((prev) => {
+              if (prev.length === 0) return prev;
+              const next = [...prev];
+              const last = next[next.length - 1];
+              if (last.role === "assistant") {
+                next[next.length - 1] = {
+                  ...last,
+                  content: last.content + token,
+                  isStreaming: true,
+                };
+              }
+              return next;
+            });
+          },
+          onDone: (done) => {
+            if (!isGuest && done.threadId) {
+              resolvedThreadId = done.threadId;
+              setCurrentThreadId(done.threadId);
+            }
+            setMessages((prev) => {
+              if (prev.length === 0) return prev;
+              const next = [...prev];
+              const last = next[next.length - 1];
+              if (last.role === "assistant") {
+                next[next.length - 1] = {
+                  ...last,
+                  content: done.message?.content || last.content,
+                  timestamp: done.message?.timestamp || last.timestamp,
+                  metadata: done.message?.metadata || { model: done.modelUsed || modelMode },
+                  isStreaming: false,
+                };
+              }
+              return next;
+            });
+          },
+        });
 
         if (controller.signal.aborted) {
           return null;
         }
 
-        if (data.success && data.message) {
-          setMessages((prev) => [...prev, data.message]);
-
-          if (!isGuest && data.threadId) {
-            if (currentThreadId !== data.threadId) {
-              setCurrentThreadId(data.threadId);
-            }
-            await fetchThreads();
-          }
+        if (!isGuest && (resolvedThreadId || donePayload?.threadId)) {
+          await fetchThreads();
         }
 
-        return data;
+        return {
+          success: true,
+          ...(donePayload || {}),
+          threadId: resolvedThreadId || donePayload?.threadId || null,
+        };
       } catch (err) {
         if (
           controller.signal.aborted ||
+          err.name === "AbortError" ||
           err.name === "CanceledError" ||
           err.code === "ERR_CANCELED"
         ) {
@@ -172,17 +257,60 @@ export const useChat = () => {
         const friendlyError =
           err.response?.data?.error || err.message || "Failed to send message";
         setError(friendlyError);
-        // Remove the failed optimistic user message so state stays truthful
-        setMessages((prev) => prev.slice(0, -1));
-        console.error("Error sending message:", friendlyError);
+
+        // Roll back placeholder cleanly (and optimistic user message if no token arrived)
+        setMessages((prev) => {
+          if (!receivedAnyToken) {
+            return regenerate ? prev.slice(0, -1) : prev.slice(0, -2);
+          }
+          return prev.map((msg, idx) =>
+            idx === prev.length - 1 ? { ...msg, isStreaming: false } : msg
+          );
+        });
+
         throw err;
       } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
         if (!controller.signal.aborted) {
+          setIsStreaming(false);
           setIsLoading(false);
         }
       }
     },
-    [currentThreadId, isGuest, fetchThreads, abortInFlight]
+    [isGuest, fetchThreads, abortInFlight]
+  );
+
+  // 💬 Send message using real-time SSE streaming
+  const sendMessage = useCallback(
+    async (message, modelMode = "fast") => {
+      if (!message || !message.trim()) return null;
+      return runStream({
+        message,
+        modelMode,
+        threadId: currentThreadId,
+        regenerate: false,
+      });
+    },
+    [runStream, currentThreadId]
+  );
+
+  // 🔄 Regenerate the latest assistant response without duplicating the user turn
+  const regenerateLastResponse = useCallback(
+    async (modelMode = "fast") => {
+      if (isLoading || isStreaming) return null;
+      const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+      if (!lastUserMsg?.content) return null;
+
+      return runStream({
+        message: lastUserMsg.content,
+        modelMode,
+        threadId: currentThreadId,
+        regenerate: !isGuest && Boolean(currentThreadId),
+      });
+    },
+    [messages, isLoading, isStreaming, isGuest, currentThreadId, runStream]
   );
 
   const deleteThread = useCallback(
@@ -210,6 +338,7 @@ export const useChat = () => {
     setCurrentThreadId(null);
     setMessages([]);
     setIsLoading(false);
+    setIsStreaming(false);
     setError(null);
   }, [abortInFlight]);
 
@@ -219,6 +348,7 @@ export const useChat = () => {
     setMessages([]);
     setCurrentThreadId(null);
     setIsLoading(false);
+    setIsStreaming(false);
     setError(null);
   }, [abortInFlight]);
 
@@ -227,12 +357,15 @@ export const useChat = () => {
     currentThreadId,
     messages,
     isLoading,
+    isStreaming,
     error,
     setError,
     fetchThreads,
     loadThread,
     createThread,
     sendMessage,
+    stopGenerating,
+    regenerateLastResponse,
     deleteThread,
     setMessages,
     setCurrentThreadId,
