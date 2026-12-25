@@ -25,7 +25,8 @@ const DEFAULT_SYSTEM_PROMPT = `You are SamvaadGPT — a highly capable, helpful,
 `;
 
 const resolveModelConfig = (modelMode) => {
-  const normalized = typeof modelMode === "string" ? modelMode.trim().toUpperCase() : "FAST";
+  const normalized =
+    typeof modelMode === "string" ? modelMode.trim().toUpperCase() : "FAST";
 
   // Map legacy "detailed" alias to PRO model rather than silently falling back to FAST
   if (normalized === "DETAILED") {
@@ -39,7 +40,131 @@ const resolveModelConfig = (modelMode) => {
   throw new ApiError(400, `Unknown AI model mode: ${normalized}`);
 };
 
-// ⚡ GROQ API (Fast & Pro Modes)
+const sanitizeConversation = (messages, systemPrompt) => {
+  if (!Array.isArray(messages)) {
+    throw new ApiError(400, "Messages must be an array");
+  }
+
+  // Strictly allow only user/assistant roles in conversation history (prevents prompt/role injection)
+  const sanitizedHistory = messages
+    .filter(
+      (m) =>
+        m &&
+        typeof m === "object" &&
+        (m.role === "user" || m.role === "assistant") &&
+        typeof m.content === "string"
+    )
+    .slice(-10)
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  return [
+    { role: "system", content: systemPrompt || DEFAULT_SYSTEM_PROMPT },
+    ...sanitizedHistory,
+  ];
+};
+
+const createLinkedSignal = (externalSignal, timeoutMs) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error("AI request timed out"));
+  }, timeoutMs);
+  if (timer.unref) timer.unref();
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal.reason || new Error("Client aborted request"));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  };
+
+  return { signal: controller.signal, cleanup };
+};
+
+// Shared SSE line parser for both Groq (OpenAI format) and Gemini (?alt=sse)
+const consumeSSEStream = async (response, extractText, onChunk, signal) => {
+  if (!response.body) {
+    throw new Error("Upstream response has no readable body");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let fullText = "";
+
+  try {
+    while (true) {
+      if (signal?.aborted) break;
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      // Retain incomplete trailing line for the next chunk
+      buffer = lines.pop() ?? "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith("data:")) continue;
+
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+
+        let parsed;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+
+        const chunk = extractText(parsed);
+        if (chunk && typeof chunk === "string") {
+          fullText += chunk;
+          if (onChunk) onChunk(chunk);
+        }
+      }
+    }
+
+    // Flush any remaining buffered line
+    const tail = buffer.trim();
+    if (tail.startsWith("data:")) {
+      const payload = tail.slice(5).trim();
+      if (payload && payload !== "[DONE]") {
+        try {
+          const parsed = JSON.parse(payload);
+          const chunk = extractText(parsed);
+          if (chunk && typeof chunk === "string") {
+            fullText += chunk;
+            if (onChunk) onChunk(chunk);
+          }
+        } catch {
+          // ignore malformed trailing frame
+        }
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+
+  return fullText;
+};
+
+// ⚡ GROQ API (Buffered)
 const getGroqResponse = async (messages, config) => {
   if (!ENV.GROQ_API_KEY) {
     logger.warn("⚠️ Groq API key not configured");
@@ -88,7 +213,73 @@ const getGroqResponse = async (messages, config) => {
   }
 };
 
-// 🎨 GEMINI API (Creative Mode)
+// ⚡ GROQ API (Real-Time SSE Streaming)
+const streamGroqResponse = async (messages, config, onChunk, externalSignal) => {
+  if (!ENV.GROQ_API_KEY) {
+    logger.warn("⚠️ Groq API key not configured");
+    return { text: null, emitted: false };
+  }
+
+  const { signal, cleanup } = createLinkedSignal(externalSignal, 60000);
+  let emitted = false;
+
+  try {
+    const response = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ENV.GROQ_API_KEY}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          model: config.model || CONSTANTS.AI_MODELS.FAST.model,
+          messages,
+          temperature: config.temperature,
+          max_tokens: config.maxTokens,
+          top_p: config.topP,
+          stream: true,
+        }),
+        signal,
+      }
+    );
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      const errMsg = errData?.error?.message || `HTTP ${response.status}`;
+      logger.error("❌ Groq Stream Error:", errMsg);
+      return { text: null, emitted: false };
+    }
+
+    const text = await consumeSSEStream(
+      response,
+      (data) => data?.choices?.[0]?.delta?.content || "",
+      (chunk) => {
+        emitted = true;
+        onChunk(chunk);
+      },
+      signal
+    );
+
+    if (!text || text.trim().length === 0) {
+      return { text: null, emitted };
+    }
+
+    logger.success("✅ Groq Stream complete, length:", text.trim().length);
+    return { text: text.trim(), emitted };
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      return { text: null, emitted, aborted: true };
+    }
+    logger.error("❌ Groq Stream Request Error:", err.message);
+    return { text: null, emitted };
+  } finally {
+    cleanup();
+  }
+};
+
+// 🎨 GEMINI API (Buffered)
 const getGeminiResponse = async (messages, config) => {
   if (!ENV.GEMINI_API_KEY) {
     logger.warn("⚠️ Gemini API key not configured");
@@ -119,7 +310,6 @@ const getGeminiResponse = async (messages, config) => {
       };
     }
 
-    // Pass API key via HTTP header rather than query string so it never leaks into URL/proxy logs
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`,
       {
@@ -155,6 +345,91 @@ const getGeminiResponse = async (messages, config) => {
   }
 };
 
+// 🎨 GEMINI API (Real-Time SSE Streaming)
+const streamGeminiResponse = async (messages, config, onChunk, externalSignal) => {
+  if (!ENV.GEMINI_API_KEY) {
+    logger.warn("⚠️ Gemini API key not configured");
+    return { text: null, emitted: false };
+  }
+
+  const { signal, cleanup } = createLinkedSignal(externalSignal, 60000);
+  let emitted = false;
+
+  try {
+    const systemMsg = messages.find((msg) => msg.role === "system");
+    const contents = messages
+      .filter((msg) => msg.role === "user" || msg.role === "assistant")
+      .map((msg) => ({
+        role: msg.role === "assistant" ? "model" : "user",
+        parts: [{ text: String(msg.content) }],
+      }));
+
+    const requestBody = {
+      contents,
+      generationConfig: {
+        temperature: config.temperature,
+        maxOutputTokens: config.maxTokens,
+        topP: config.topP,
+      },
+    };
+
+    if (systemMsg?.content) {
+      requestBody.system_instruction = {
+        parts: [{ text: systemMsg.content }],
+      };
+    }
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:streamGenerateContent?alt=sse`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": ENV.GEMINI_API_KEY,
+        },
+        body: JSON.stringify(requestBody),
+        signal,
+      }
+    );
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      const errMsg = errData?.error?.message || `HTTP ${response.status}`;
+      logger.error("❌ Gemini Stream Error:", errMsg);
+      return { text: null, emitted: false };
+    }
+
+    const text = await consumeSSEStream(
+      response,
+      (data) => {
+        const parts = data?.candidates?.[0]?.content?.parts;
+        if (!Array.isArray(parts)) return "";
+        return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("");
+      },
+      (chunk) => {
+        emitted = true;
+        onChunk(chunk);
+      },
+      signal
+    );
+
+    if (!text || text.trim().length === 0) {
+      return { text: null, emitted };
+    }
+
+    logger.success("✅ Gemini Stream complete, length:", text.trim().length);
+    return { text: text.trim(), emitted };
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      return { text: null, emitted, aborted: true };
+    }
+    logger.error("❌ Gemini Stream Request Error:", err.message);
+    return { text: null, emitted };
+  } finally {
+    cleanup();
+  }
+};
+
 // 🎯 MAIN AI SERVICE
 export const aiService = {
   getAIResponse: async (
@@ -163,27 +438,7 @@ export const aiService = {
     systemPrompt = null
   ) => {
     const modelConfig = resolveModelConfig(modelMode);
-
-    if (!Array.isArray(messages)) {
-      throw new ApiError(400, "Messages must be an array");
-    }
-
-    // Strictly allow only user/assistant roles in conversation history (prevents prompt/role injection)
-    const sanitizedHistory = messages
-      .filter(
-        (m) =>
-          m &&
-          typeof m === "object" &&
-          (m.role === "user" || m.role === "assistant") &&
-          typeof m.content === "string"
-      )
-      .slice(-10)
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    const apiMessages = [
-      { role: "system", content: systemPrompt || DEFAULT_SYSTEM_PROMPT },
-      ...sanitizedHistory,
-    ];
+    const apiMessages = sanitizeConversation(messages, systemPrompt);
 
     logger.info(`Using ${modelConfig.name} (${modelConfig.provider})`);
 
@@ -214,6 +469,60 @@ export const aiService = {
     }
 
     return response.trim();
+  },
+
+  // ⚡ Real-time SSE token streaming with safe pre-chunk cross-provider fallback
+  streamAIResponse: async (
+    messages,
+    modelMode = "fast",
+    { onChunk, signal, systemPrompt = null } = {}
+  ) => {
+    const modelConfig = resolveModelConfig(modelMode);
+    const apiMessages = sanitizeConversation(messages, systemPrompt);
+    const emit = typeof onChunk === "function" ? onChunk : () => {};
+
+    logger.info(`Streaming with ${modelConfig.name} (${modelConfig.provider})`);
+
+    let result;
+
+    if (modelConfig.provider === "groq") {
+      result = await streamGroqResponse(apiMessages, modelConfig, emit, signal);
+      if (!result.text && !result.emitted && !result.aborted && ENV.GEMINI_API_KEY) {
+        logger.warn("Groq stream failed before first token. Falling back to Gemini stream...");
+        result = await streamGeminiResponse(
+          apiMessages,
+          CONSTANTS.AI_MODELS.CREATIVE,
+          emit,
+          signal
+        );
+      }
+    } else if (modelConfig.provider === "gemini") {
+      result = await streamGeminiResponse(apiMessages, modelConfig, emit, signal);
+      if (!result.text && !result.emitted && !result.aborted && ENV.GROQ_API_KEY) {
+        logger.warn("Gemini stream failed before first token. Falling back to Groq stream...");
+        result = await streamGroqResponse(
+          apiMessages,
+          CONSTANTS.AI_MODELS.FAST,
+          emit,
+          signal
+        );
+      }
+    } else {
+      throw new ApiError(400, `Unknown AI provider: ${modelConfig.provider}`);
+    }
+
+    if (result?.aborted || signal?.aborted) {
+      return { text: null, aborted: true };
+    }
+
+    if (!result?.text) {
+      throw new ApiError(
+        503,
+        `AI service is temporarily unavailable for ${modelConfig.name}. Please try again shortly or select a different model.`
+      );
+    }
+
+    return { text: result.text, aborted: false };
   },
 
   getAvailableModels: () => {
