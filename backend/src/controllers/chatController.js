@@ -346,6 +346,189 @@ export const chatController = {
     }
   },
 
+  // ⚡ Real-time SSE streaming chat endpoint (guest + logged-in + regenerate)
+  streamMessage: async (req, res, next) => {
+    const abortController = new AbortController();
+    let streamStarted = false;
+
+    const writeSSE = (payload) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const { threadId, message, modelMode, regenerate } = req.body;
+      const userId = req.user?.id || req.user?._id;
+      const isAuthenticated = Boolean(userId);
+      const isRegenerate = regenerate === true;
+
+      if (typeof message !== "string" || message.trim().length === 0) {
+        throw new ApiError(400, "Message content is required");
+      }
+
+      const trimmedMessage = message.trim();
+      const validatedModel = validateModelMode(modelMode);
+
+      let thread = null;
+      let selectedModel = validatedModel || "fast";
+      let conversationHistory = [];
+      let userMessageText = trimmedMessage;
+
+      if (!isAuthenticated) {
+        // Guest stream flow
+        conversationHistory = [{ role: "user", content: trimmedMessage }];
+      } else {
+        if (threadId) {
+          if (typeof threadId !== "string") {
+            throw new ApiError(400, "Invalid thread ID format");
+          }
+          thread = await Thread.findOne({ threadId, userId });
+          if (!thread) {
+            throw new ApiError(404, "Thread not found. Please create a thread first.");
+          }
+          if (!isRegenerate && thread.messages.length >= 999) {
+            throw new ApiError(
+              400,
+              "This thread has reached the maximum message limit (1000). Please start a new chat."
+            );
+          }
+        } else {
+          if (isRegenerate) {
+            throw new ApiError(400, "threadId is required to regenerate a message");
+          }
+          const user = await User.findById(userId).select("preferences.aiModel");
+          const preferredModel = validatedModel || user?.preferences?.aiModel || "fast";
+          thread = new Thread({
+            threadId: uuidv4(),
+            title:
+              trimmedMessage.slice(0, 45) +
+              (trimmedMessage.length > 45 ? "..." : ""),
+            messages: [],
+            userId,
+            settings: { model: preferredModel },
+          });
+        }
+
+        if (isRegenerate) {
+          // Pop trailing assistant turn so we regenerate without duplicating the user turn
+          if (
+            thread.messages.length > 0 &&
+            thread.messages[thread.messages.length - 1].role === "assistant"
+          ) {
+            thread.messages.pop();
+          }
+          const lastUserMsg = [...thread.messages]
+            .reverse()
+            .find((m) => m.role === "user");
+          if (!lastUserMsg) {
+            throw new ApiError(400, "No user message found to regenerate");
+          }
+          userMessageText = lastUserMsg.content;
+        } else {
+          thread.messages.push({ role: "user", content: trimmedMessage });
+        }
+
+        conversationHistory = thread.messages
+          .filter((msg) => msg.role === "user" || msg.role === "assistant")
+          .map((msg) => ({ role: msg.role, content: msg.content }));
+
+        selectedModel = validatedModel || thread.settings?.model;
+        if (!selectedModel || !CONSTANTS.VALID_MODEL_MODES.includes(selectedModel)) {
+          const user = await User.findById(userId).select("preferences.aiModel");
+          selectedModel = user?.preferences?.aiModel || "fast";
+        }
+      }
+
+      // Open SSE stream only after all validation & authorization checks succeed
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no"); // disable proxy buffering (Nginx/Render)
+      if (typeof res.flushHeaders === "function") {
+        res.flushHeaders();
+      }
+      streamStarted = true;
+
+      // Abort upstream AI request immediately if client disconnects / clicks Stop
+      const onClose = () => {
+        if (!res.writableEnded) {
+          abortController.abort(new Error("Client disconnected"));
+        }
+      };
+      res.on("close", onClose);
+
+      try {
+        writeSSE({
+          type: "meta",
+          ...(thread ? { threadId: thread.threadId, title: thread.title } : {}),
+          modelUsed: selectedModel,
+        });
+
+        const result = await aiService.streamAIResponse(
+          conversationHistory,
+          selectedModel,
+          {
+            signal: abortController.signal,
+            onChunk: (token) => {
+              writeSSE({ type: "token", content: token });
+            },
+          }
+        );
+
+        if (result.aborted || abortController.signal.aborted) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+
+        const safeReply = result.text.slice(0, 32000);
+        const assistantMessage = {
+          role: "assistant",
+          content: safeReply,
+          timestamp: new Date(),
+          metadata: { model: selectedModel },
+        };
+
+        if (thread) {
+          thread.messages.push({
+            role: "assistant",
+            content: safeReply,
+            metadata: { model: selectedModel },
+          });
+
+          if (thread.title === "New Chat" && thread.messages.length >= 2) {
+            thread.title =
+              userMessageText.slice(0, 45) +
+              (userMessageText.length > 45 ? "..." : "");
+          }
+
+          thread.updatedAt = new Date();
+          await thread.save();
+        }
+
+        writeSSE({
+          type: "done",
+          message: assistantMessage,
+          ...(thread ? { threadId: thread.threadId, title: thread.title } : {}),
+          modelUsed: selectedModel,
+        });
+
+        if (!res.writableEnded) res.end();
+      } finally {
+        res.off("close", onClose);
+      }
+    } catch (err) {
+      if (!streamStarted) {
+        return next(err);
+      }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "AI streaming failed. Please try again.";
+      writeSSE({ type: "error", error: message });
+      if (!res.writableEnded) res.end();
+    }
+  },
+
   // ✅ Clear all messages in thread
   clearMessages: async (req, res, next) => {
     try {
