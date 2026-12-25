@@ -5,7 +5,13 @@ import { useTheme } from "../../hooks/useTheme";
 import { useAuth } from "../../hooks/useAuth";
 import { APP_CONFIG } from "../../utils/constants";
 
-export const ChatArea = ({ messages, isLoading, onSelectPrompt }) => {
+export const ChatArea = ({
+  messages,
+  isLoading,
+  isStreaming = false,
+  onSelectPrompt,
+  onRegenerate,
+}) => {
   const { darkMode } = useTheme();
   const { isGuest } = useAuth();
   const messagesEndRef = useRef(null);
@@ -122,17 +128,28 @@ export const ChatArea = ({ messages, isLoading, onSelectPrompt }) => {
 
   return (
     <div className="max-w-3xl mx-auto space-y-4 sm:space-y-5 pb-6">
-      {messages.map((msg, idx) => (
-        <Message
-          key={idx}
-          message={msg}
-          isUser={msg.role === "user"}
-          isLatest={idx === messages.length - 1}
-        />
-      ))}
+      {messages.map((msg, idx) => {
+        // Hide empty streaming placeholder until the first token arrives (spinner shows instead)
+        if (msg.role === "assistant" && msg.isStreaming && !msg.content) {
+          return null;
+        }
+        return (
+          <Message
+            key={idx}
+            message={msg}
+            isUser={msg.role === "user"}
+            isLatest={idx === messages.length - 1}
+            onRegenerate={
+              !isLoading && !isStreaming && idx === messages.length - 1 && msg.role === "assistant"
+                ? onRegenerate
+                : null
+            }
+          />
+        );
+      })}
 
-      {/* Thinking Indicator */}
-      {isLoading && (
+      {/* Thinking Indicator (shown only before first SSE token arrives) */}
+      {isLoading && !isStreaming && (
         <div className="flex gap-3 items-start animate-fadeIn w-full py-2">
           <div className="w-8 h-8 rounded-full flex items-center justify-center bg-gradient-to-tr from-emerald-600 via-teal-500 to-cyan-500 text-white shadow-md font-bold shrink-0">
             <Sparkles size={15} />
