@@ -5,7 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { Volume2, VolumeX, Copy, Check, Terminal, Bot, User, Sparkles } from "lucide-react";
+import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
 import { formatTime } from "../../utils/formatters";
 import "katex/dist/katex.min.css";
@@ -77,43 +77,15 @@ const CodeBlock = ({ language, value, darkMode }) => {
   );
 };
 
-export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
+export const Message = ({ message = {}, isUser = false, isLatest = false, onRegenerate = null }) => {
   const { darkMode } = useTheme();
-  const [displayedText, setDisplayedText] = useState("");
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [typingDone, setTypingDone] = useState(false);
   const content = message?.content || "";
   const timestamp = message?.timestamp;
   const modelUsed = message?.metadata?.model;
-
-  // ⚡ ChatGPT-Style Adaptive Streaming Animation (fast & clean, only for new message)
-  useEffect(() => {
-    if (isUser || !content || !isLatest) {
-      setDisplayedText(content);
-      setTypingDone(true);
-      return;
-    }
-
-    setDisplayedText("");
-    setTypingDone(false);
-
-    let currentIndex = 0;
-    // Adaptive step ensures long code finishes in ~1.5s while short text feels natural
-    const step = Math.max(3, Math.floor(content.length / 70));
-    const interval = setInterval(() => {
-      currentIndex += step;
-      if (currentIndex >= content.length) {
-        setDisplayedText(content);
-        setTypingDone(true);
-        clearInterval(interval);
-      } else {
-        setDisplayedText(content.slice(0, currentIndex));
-      }
-    }, 15);
-
-    return () => clearInterval(interval);
-  }, [content, isUser, isLatest]);
+  const isStreaming = Boolean(message?.isStreaming);
+  const typingDone = !isStreaming;
 
   // 🧹 Cancel speech synthesis if message unmounts or content changes
   useEffect(() => {
@@ -387,7 +359,7 @@ export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
                     },
                   }}
                 >
-                  {displayedText}
+                  {content}
                 </ReactMarkdown>
 
                 {/* Blinking Cursor while streaming */}
@@ -434,6 +406,17 @@ export const Message = ({ message = {}, isUser = false, isLatest = false }) => {
                       </>
                     )}
                   </button>
+
+                  {isLatest && typeof onRegenerate === "function" && (
+                    <button
+                      onClick={onRegenerate}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-md hover:bg-gray-700/40 hover:text-gray-200 transition-colors cursor-pointer"
+                      title="Regenerate response"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Regenerate</span>
+                    </button>
+                  )}
 
                   {modelUsed && (
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-gray-800/50 text-gray-400 border border-gray-700/40">
