@@ -1,9 +1,12 @@
 import apiClient from "./client";
 
 export const fileAPI = {
-  analyzeFile: async (file) => {
+  analyzeFile: async (file, threadId = null) => {
     const formData = new FormData();
     formData.append("file", file);
+    if (threadId) {
+      formData.append("threadId", threadId);
+    }
 
     const response = await apiClient.post("/file/analyze", formData, {
       headers: {
