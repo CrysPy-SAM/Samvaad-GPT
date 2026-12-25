@@ -13,6 +13,7 @@ import {
   Languages,
   X,
   Shuffle,
+  Square,
 } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
 
@@ -99,8 +100,10 @@ export const MessageInput = ({
   onChange,
   onSend,
   onFileSelect,
+  onStop,
   disabled,
   isLoading,
+  isStreaming = false,
   isAnalyzing,
   placeholder = "Message Samvaad-GPT...",
 }) => {
@@ -516,27 +519,35 @@ export const MessageInput = ({
           {isListening ? <MicOff size={19} /> : <Mic size={19} />}
         </button>
 
-        {/* Send Button */}
-        <button
-          type="button"
-          onClick={onSend}
-          disabled={!canSend}
-          className={`w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 shrink-0 ${
-            canSend
-              ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md cursor-pointer active:scale-95"
-              : darkMode
-              ? "bg-white/10 text-gray-500 cursor-not-allowed"
-              : "bg-gray-200 text-gray-400 cursor-not-allowed"
-          }`}
-          title="Send message (Enter)"
-          aria-label="Send message"
-        >
-          {isLoading ? (
-            <Loader2 className="animate-spin text-emerald-400" size={17} />
-          ) : (
+        {/* Send / Stop Generating Button */}
+        {isLoading || isStreaming ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 shrink-0 bg-red-600 hover:bg-red-500 text-white shadow-md cursor-pointer active:scale-95"
+            title="Stop generating"
+            aria-label="Stop generating"
+          >
+            <Square size={14} fill="currentColor" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onSend}
+            disabled={!canSend}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 shrink-0 ${
+              canSend
+                ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md cursor-pointer active:scale-95"
+                : darkMode
+                ? "bg-white/10 text-gray-500 cursor-not-allowed"
+                : "bg-gray-200 text-gray-400 cursor-not-allowed"
+            }`}
+            title="Send message (Enter)"
+            aria-label="Send message"
+          >
             <ArrowUp size={19} strokeWidth={2.5} />
-          )}
-        </button>
+          </button>
+        )}
       </div>
     </div>
   );
