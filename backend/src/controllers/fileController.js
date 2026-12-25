@@ -1,6 +1,10 @@
-import { fileService } from "../services/fileService.js";
+import { v4 as uuidv4 } from "uuid";
+import Thread from "../models/Thread.js";
+import { fileService, sanitizeFilename } from "../services/fileService.js";
 import { ApiError } from "../utils/response.js";
 import { logger } from "../utils/logger.js";
+
+const THREAD_ID_REGEX = /^[a-zA-Z0-9_-]{8,80}$/;
 
 export const fileController = {
   analyzeFile: async (req, res, next) => {
@@ -14,29 +18,95 @@ export const fileController = {
       filePath = req.file.path;
       const fileType = req.file.mimetype;
       const filename = req.file.originalname;
+      const safeName = sanitizeFilename(filename);
+      const userId = req.user?.id || req.user?._id;
+      const rawThreadId = req.body?.threadId;
 
-      logger.info(`Processing file: ${filename} (${fileType})`);
+      let thread = null;
+      if (rawThreadId !== undefined && rawThreadId !== null && rawThreadId !== "") {
+        if (typeof rawThreadId !== "string" || !THREAD_ID_REGEX.test(rawThreadId)) {
+          throw new ApiError(400, "Invalid thread ID format");
+        }
+        thread = await Thread.findOne({ threadId: rawThreadId, userId });
+        if (!thread) {
+          throw new ApiError(404, "Thread not found");
+        }
+        if (thread.messages.length >= 998) {
+          throw new ApiError(
+            400,
+            "This thread has reached the maximum message limit (1000). Please start a new chat."
+          );
+        }
+      }
 
-      // Extract content based on file type
-      const { content, method } = await fileService.extractContent(
+      logger.info(`Processing file: ${safeName} (${fileType})`);
+
+      // Smart analysis: Gemini Vision for images & scanned PDFs, fast parser for text/code/text-PDFs
+      const { content, analysis, method } = await fileService.processAndAnalyze(
         filePath,
         fileType,
-        filename
+        safeName
       );
 
-      if (!content || content.trim().length === 0) {
+      if (!analysis || analysis.trim().length === 0) {
         throw new ApiError(400, "File appears to be empty or unreadable");
       }
 
-      // Get metadata
       const metadata = fileService.getMetadata(req.file, content.length);
 
-      // Analyze using AI
-      const analysis = await fileService.analyzeWithAI(
-        content,
-        filename,
-        method
-      );
+      // Persist file context + AI analysis inside the user's Thread so follow-up Q&A works!
+      let savedThreadId = null;
+      let savedTitle = null;
+      let userMessage = null;
+      let assistantMessage = null;
+
+      if (userId) {
+        if (!thread) {
+          thread = new Thread({
+            threadId: uuidv4(),
+            title: `File: ${safeName}`.slice(0, 50),
+            messages: [],
+            userId,
+            settings: { model: "fast" },
+          });
+        }
+
+        // Embed a safe excerpt of the extracted content inside the user message so
+        // subsequent chat turns can answer follow-up questions about this document/image.
+        const excerpt =
+          method === "Gemini Vision" || method === "Gemini Vision (PDF)"
+            ? `📎 Uploaded **${safeName}** (${metadata.sizeFormatted}) for analysis.`
+            : `📎 Uploaded **${safeName}** (${metadata.sizeFormatted}).\n\nExtracted excerpt:\n${String(content).slice(0, 6000)}`;
+
+        const safeUserContent = excerpt.slice(0, 32000);
+        const safeAssistantContent = `📄 **File Analysis: ${safeName}**\n\n${analysis}`.slice(
+          0,
+          32000
+        );
+
+        const now = new Date();
+        userMessage = {
+          role: "user",
+          content: safeUserContent,
+          timestamp: now,
+        };
+        assistantMessage = {
+          role: "assistant",
+          content: safeAssistantContent,
+          timestamp: now,
+          metadata: { model: method },
+        };
+
+        thread.messages.push(userMessage, assistantMessage);
+        if (thread.title === "New Chat") {
+          thread.title = `File: ${safeName}`.slice(0, 50);
+        }
+        thread.updatedAt = now;
+        await thread.save();
+
+        savedThreadId = thread.threadId;
+        savedTitle = thread.title;
+      }
 
       res.status(200).json({
         success: true,
@@ -45,6 +115,14 @@ export const fileController = {
         extractionMethod: method,
         contentPreview:
           content.slice(0, 500) + (content.length > 500 ? "..." : ""),
+        ...(savedThreadId
+          ? {
+              threadId: savedThreadId,
+              title: savedTitle,
+              userMessage,
+              assistantMessage,
+            }
+          : {}),
       });
     } catch (err) {
       next(err);
