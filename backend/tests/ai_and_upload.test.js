@@ -111,4 +111,17 @@ describe("AI Service & File Upload Tests", () => {
     assert.equal(res.status, 400);
     assert.match(res.body.error, /binary/i);
   });
+
+  it("Streaming Error Handling: rejects unknown modelMode cleanly before opening stream", async () => {
+    await assert.rejects(
+      async () => {
+        await aiService.streamAIResponse([{ role: "user", content: "hi" }], "UNKNOWN_MODE");
+      },
+      (err) => {
+        assert.equal(err.statusCode, 400);
+        assert.match(err.message, /Unknown AI model mode/i);
+        return true;
+      }
+    );
+  });
 });
