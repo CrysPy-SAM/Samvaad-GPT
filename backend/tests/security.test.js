@@ -142,5 +142,24 @@ describe("Security & Configuration Tests", () => {
     assert.equal(res.body.uptime, undefined);
     assert.equal(res.body.environment, undefined);
   });
+
+  it("SSE Stream Validation: rejects empty message, invalid threadId, and invalid modelMode with 400", async () => {
+    const resEmpty = await request(app)
+      .post("/api/chat/stream")
+      .send({ message: "   " });
+    assert.equal(resEmpty.status, 400);
+
+    const resBadThread = await request(app)
+      .post("/api/chat/stream")
+      .send({ message: "hello", threadId: "bad!id" });
+    assert.equal(resBadThread.status, 400);
+    assert.match(resBadThread.body.error, /Invalid thread ID/i);
+
+    const resBadModel = await request(app)
+      .post("/api/chat/stream")
+      .send({ message: "hello", modelMode: "nonexistent" });
+    assert.equal(resBadModel.status, 400);
+    assert.match(resBadModel.body.error, /Invalid model mode/i);
+  });
 });
 
