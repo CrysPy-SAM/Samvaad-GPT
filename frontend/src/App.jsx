@@ -38,12 +38,17 @@ function App() {
     currentThreadId,
     messages,
     isLoading,
+    isStreaming,
     error,
     setError,
+    fetchThreads,
     loadThread,
     sendMessage,
+    stopGenerating,
+    regenerateLastResponse,
     deleteThread,
     setMessages,
+    setCurrentThreadId,
     resetChat,
     clearChat,
   } = useChat();
@@ -224,23 +229,33 @@ function App() {
     setIsAnalyzing(true);
     setError(null);
     try {
-      const data = await fileAPI.analyzeFile(file);
-      const fileMsg = {
+      const data = await fileAPI.analyzeFile(file, currentThreadId);
+
+      // Append persisted user file-upload turn + AI analysis so follow-up Q&A works seamlessly
+      const userUploadMsg = data.userMessage || {
+        role: "user",
+        content: `📎 Uploaded **${safeName}** for analysis.`,
+        timestamp: new Date().toISOString(),
+      };
+      const fileMsg = data.assistantMessage || {
         role: "assistant",
         content: `📄 **File Analysis: ${safeName}**\n\n${data.analysis}`,
         timestamp: new Date().toISOString(),
+        metadata: { model: data.extractionMethod },
       };
-      setMessages((prev) => [...prev, fileMsg]);
+
+      setMessages((prev) => [...prev, userUploadMsg, fileMsg]);
+
+      if (data.threadId) {
+        if (currentThreadId !== data.threadId) {
+          setCurrentThreadId(data.threadId);
+        }
+        await fetchThreads();
+      }
     } catch (err) {
       const friendlyError =
         err.response?.data?.error || err.message || "Failed to analyze file";
       setError(friendlyError);
-      const errorMsg = {
-        role: "assistant",
-        content: `⚠️ Failed to analyze file: ${friendlyError}`,
-        timestamp: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsAnalyzing(false);
     }
@@ -347,7 +362,11 @@ function App() {
           <ChatArea
             messages={messages}
             isLoading={isLoading}
+            isStreaming={isStreaming}
             onSelectPrompt={(prompt) => setInputMessage(prompt)}
+            onRegenerate={() => {
+              regenerateLastResponse(selectedModel).catch(() => {});
+            }}
           />
         </div>
 
@@ -380,8 +399,10 @@ function App() {
               onChange={setInputMessage}
               onSend={handleSendMessage}
               onFileSelect={handleFileUpload}
+              onStop={stopGenerating}
               disabled={isGuest && guestChatCount >= APP_CONFIG.GUEST_CHAT_LIMIT}
               isLoading={isLoading}
+              isStreaming={isStreaming}
               isAnalyzing={isAnalyzing}
               placeholder={
                 isGuest && guestChatCount >= APP_CONFIG.GUEST_CHAT_LIMIT
