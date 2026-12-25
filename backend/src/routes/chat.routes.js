@@ -35,6 +35,14 @@ router.post(
   validateChatMessage,
   chatController.sendMessage
 ); // REST canonical alias
+router.post(
+  "/stream",
+  optionalAuth,
+  guestChatLimiter,
+  chatLimiter,
+  validateChatMessage,
+  chatController.streamMessage
+); // Real-time SSE token streaming endpoint
 
 // 🆕 Model management routes
 router.get("/models", optionalAuth, chatController.getAvailableModels);
