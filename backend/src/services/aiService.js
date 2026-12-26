@@ -3,7 +3,7 @@ import { CONSTANTS } from "../config/constants.js";
 import { logger } from "../utils/logger.js";
 import { ApiError } from "../utils/response.js";
 
-const DEFAULT_SYSTEM_PROMPT = `You are SamvaadGPT — a highly capable, helpful, and sophisticated AI assistant created by Satyam Mishra, designed to provide ChatGPT-caliber answers.
+export const DEFAULT_SYSTEM_PROMPT = `You are SamvaadGPT — a highly capable, helpful, and sophisticated AI assistant created by Satyam Mishra, designed to provide ChatGPT-caliber answers.
 
 ### Core Guidelines:
 1. **Formatting & Structure:**
