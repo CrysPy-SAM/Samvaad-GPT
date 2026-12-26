@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useState, useRef, useEffect } from "react";
 import ModelSelector from "../chat/ModelSelector";
-import { Sun, Moon, User, LogOut, PanelLeft } from "lucide-react";
+import { Sun, Moon, User, LogOut, PanelLeft, Download } from "lucide-react";
 
 export const Header = ({
   isSidebarOpen,
@@ -13,7 +13,21 @@ export const Header = ({
   user,
   isGuest,
   onLogout,
+  canExport = false,
+  onExportChat,
 }) => {
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
   return (
     <header
       className={`sticky top-0 z-20 flex items-center justify-between px-3 sm:px-6 py-2.5 sm:py-3 border-b backdrop-blur-md transition-colors duration-200 select-none shrink-0 ${
@@ -57,8 +71,62 @@ export const Header = ({
         </div>
       </div>
 
-      {/* Right: Theme Toggle + User Info + Auth Buttons */}
+      {/* Right: Export + Theme Toggle + User Info + Auth Buttons */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {/* Export Chat Dropdown */}
+        {canExport && onExportChat && (
+          <div className="relative" ref={exportMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowExportMenu((prev) => !prev)}
+              className={`p-2 rounded-xl transition-all shrink-0 cursor-pointer ${
+                darkMode
+                  ? "hover:bg-white/10 text-gray-300 hover:text-white"
+                  : "hover:bg-gray-100 text-gray-600 hover:text-gray-900"
+              }`}
+              title="Export conversation"
+              aria-label="Export conversation"
+            >
+              <Download size={17} />
+            </button>
+
+            {showExportMenu && (
+              <div
+                className={`absolute right-0 mt-1.5 w-36 rounded-xl border shadow-xl overflow-hidden z-30 text-xs ${
+                  darkMode
+                    ? "bg-[#1f1f1f] border-white/10 text-gray-200"
+                    : "bg-white border-gray-200 text-gray-800"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportChat("md");
+                    setShowExportMenu(false);
+                  }}
+                  className={`w-full text-left px-3 py-2 cursor-pointer transition-colors ${
+                    darkMode ? "hover:bg-white/10" : "hover:bg-gray-100"
+                  }`}
+                >
+                  Markdown (.md)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportChat("txt");
+                    setShowExportMenu(false);
+                  }}
+                  className={`w-full text-left px-3 py-2 cursor-pointer transition-colors ${
+                    darkMode ? "hover:bg-white/10" : "hover:bg-gray-100"
+                  }`}
+                >
+                  Plain Text (.txt)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Theme Toggle */}
         <button
           onClick={toggleTheme}
