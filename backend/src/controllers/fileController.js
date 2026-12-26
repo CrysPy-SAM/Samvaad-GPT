@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import Thread from "../models/Thread.js";
 import { fileService, sanitizeFilename } from "../services/fileService.js";
+import { ragService } from "../services/ragService.js";
 import { ApiError } from "../utils/response.js";
 import { logger } from "../utils/logger.js";
 
@@ -71,12 +72,11 @@ export const fileController = {
           });
         }
 
-        // Embed a safe excerpt of the extracted content inside the user message so
-        // subsequent chat turns can answer follow-up questions about this document/image.
+        // Embed a compact preview in the user message; full searchable document goes into RAG DocumentChunk!
         const excerpt =
           method === "Gemini Vision" || method === "Gemini Vision (PDF)"
             ? `📎 Uploaded **${safeName}** (${metadata.sizeFormatted}) for analysis.`
-            : `📎 Uploaded **${safeName}** (${metadata.sizeFormatted}).\n\nExtracted excerpt:\n${String(content).slice(0, 6000)}`;
+            : `📎 Uploaded **${safeName}** (${metadata.sizeFormatted}) for analysis and Q&A.`;
 
         const safeUserContent = excerpt.slice(0, 32000);
         const safeAssistantContent = `📄 **File Analysis: ${safeName}**\n\n${analysis}`.slice(
@@ -108,11 +108,27 @@ export const fileController = {
         savedTitle = thread.title;
       }
 
+      // Index full extracted document content into RAG chunks (hybrid semantic + keyword fallback)
+      let ragInfo = { indexedChunks: 0, mode: "none" };
+      if (savedThreadId && userId && content && content.trim().length > 0) {
+        try {
+          ragInfo = await ragService.indexDocument({
+            userId,
+            threadId: savedThreadId,
+            filename: safeName,
+            content,
+          });
+        } catch (ragErr) {
+          logger.warn("⚠️ RAG indexing skipped:", ragErr.message);
+        }
+      }
+
       res.status(200).json({
         success: true,
         analysis,
         metadata,
         extractionMethod: method,
+        rag: ragInfo,
         contentPreview:
           content.slice(0, 500) + (content.length > 500 ? "..." : ""),
         ...(savedThreadId
