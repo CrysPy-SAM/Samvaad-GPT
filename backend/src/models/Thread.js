@@ -21,7 +21,13 @@ const MessageSchema = new mongoose.Schema({
         model: String,
         tokens: Number,
         edited: { type: Boolean, default: false },
-        editedAt: Date
+        editedAt: Date,
+        sources: [{
+            filename: String,
+            chunkIndex: Number,
+            score: Number,
+            _id: false
+        }]
     }
 }, { _id: true });
 
