@@ -9,9 +9,11 @@ export const useChat = () => {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [error, setError] = useState(null);
   const abortControllerRef = useRef(null);
   const loadRequestIdRef = useRef(0);
+  const searchQueryRef = useRef("");
 
   const abortInFlight = useCallback(() => {
     if (abortControllerRef.current) {
@@ -47,6 +49,8 @@ export const useChat = () => {
       setCurrentThreadId(null);
       setIsLoading(false);
       setIsStreaming(false);
+      setSearchQuery("");
+      searchQueryRef.current = "";
       setError(null);
     };
 
@@ -59,18 +63,45 @@ export const useChat = () => {
     };
   }, [abortInFlight]);
 
-  const fetchThreads = useCallback(async () => {
+  const fetchThreads = useCallback(async (overrideQuery = undefined) => {
     if (isGuest) return;
+
+    const queryToUse =
+      typeof overrideQuery === "string" ? overrideQuery : searchQueryRef.current;
 
     try {
       setError(null);
-      const data = await chatAPI.getThreads();
+      const data = await chatAPI.getThreads(1, 20, queryToUse);
       setThreads(data.threads || []);
     } catch (err) {
       setError(err.response?.data?.error || err.message || "Failed to load chats");
       console.error("Error fetching threads:", err);
     }
   }, [isGuest]);
+
+  const handleSearchChange = useCallback(
+    (value) => {
+      setSearchQuery(value);
+      searchQueryRef.current = value;
+      if (!isGuest) {
+        fetchThreads(value);
+      }
+    },
+    [isGuest, fetchThreads]
+  );
+
+  const togglePinThread = useCallback(
+    async (threadId, nextPinned) => {
+      try {
+        setError(null);
+        await chatAPI.updateThread(threadId, undefined, undefined, Boolean(nextPinned));
+        await fetchThreads();
+      } catch (err) {
+        setError(err.response?.data?.error || err.message || "Failed to update chat pin");
+      }
+    },
+    [fetchThreads]
+  );
 
   // 🔄 Handle guest vs logged-in state transitions cleanly
   useEffect(() => {
@@ -218,11 +249,16 @@ export const useChat = () => {
               const next = [...prev];
               const last = next[next.length - 1];
               if (last.role === "assistant") {
+                const sources = done.sources || done.message?.metadata?.sources || [];
+                const mergedMetadata = {
+                  ...(done.message?.metadata || { model: done.modelUsed || modelMode }),
+                  ...(sources.length > 0 ? { sources } : {}),
+                };
                 next[next.length - 1] = {
                   ...last,
                   content: done.message?.content || last.content,
                   timestamp: done.message?.timestamp || last.timestamp,
-                  metadata: done.message?.metadata || { model: done.modelUsed || modelMode },
+                  metadata: mergedMetadata,
                   isStreaming: false,
                 };
               }
@@ -347,6 +383,8 @@ export const useChat = () => {
     setThreads([]);
     setMessages([]);
     setCurrentThreadId(null);
+    setSearchQuery("");
+    searchQueryRef.current = "";
     setIsLoading(false);
     setIsStreaming(false);
     setError(null);
@@ -358,9 +396,12 @@ export const useChat = () => {
     messages,
     isLoading,
     isStreaming,
+    searchQuery,
     error,
     setError,
     fetchThreads,
+    handleSearchChange,
+    togglePinThread,
     loadThread,
     createThread,
     sendMessage,
