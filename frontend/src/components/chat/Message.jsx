@@ -5,14 +5,15 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw } from "lucide-react";
+import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw, Eye, Code2, FileText } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
 import { formatTime } from "../../utils/formatters";
 import "katex/dist/katex.min.css";
 
-// 💻 Professional ChatGPT-Style Code Block
+// 💻 Professional ChatGPT-Style Code Block with Sandboxed Live Preview for HTML/SVG
 const CodeBlock = ({ language, value, darkMode }) => {
   const [copied, setCopied] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
 
   const handleCopy = () => {
     if (!navigator.clipboard?.writeText) return;
@@ -26,6 +27,13 @@ const CodeBlock = ({ language, value, darkMode }) => {
   };
 
   const cleanLang = (language || "code").toLowerCase().trim();
+  const isHtml = cleanLang === "html" || cleanLang === "htm";
+  const isSvg = cleanLang === "svg";
+  const canPreview = isHtml || isSvg;
+
+  const previewDoc = isSvg
+    ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#ffffff">${value}</body></html>`
+    : value;
 
   return (
     <div className="my-4 rounded-xl overflow-hidden border border-gray-700/60 bg-[#1e1e1e] shadow-xl">
@@ -35,44 +43,75 @@ const CodeBlock = ({ language, value, darkMode }) => {
           <Terminal size={14} className="text-blue-400" />
           {cleanLang}
         </span>
-        <button
-          onClick={handleCopy}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-gray-300 hover:text-white hover:bg-gray-700/80 transition-all cursor-pointer"
-          title="Copy code"
-        >
-          {copied ? (
-            <>
-              <Check size={14} className="text-emerald-400" />
-              <span className="text-emerald-400 font-medium">Copied!</span>
-            </>
-          ) : (
-            <>
-              <Copy size={14} />
-              <span>Copy code</span>
-            </>
+        <div className="flex items-center gap-1.5">
+          {canPreview && (
+            <button
+              type="button"
+              onClick={() => setShowPreview((prev) => !prev)}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                showPreview
+                  ? "bg-emerald-600/20 text-emerald-400"
+                  : "text-gray-300 hover:text-white hover:bg-gray-700/80"
+              }`}
+              title={showPreview ? "Show code" : "Open sandboxed live preview"}
+            >
+              {showPreview ? <Code2 size={13} /> : <Eye size={13} />}
+              <span>{showPreview ? "Code" : "Preview"}</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-gray-300 hover:text-white hover:bg-gray-700/80 transition-all cursor-pointer"
+            title="Copy code"
+          >
+            {copied ? (
+              <>
+                <Check size={14} className="text-emerald-400" />
+                <span className="text-emerald-400 font-medium">Copied!</span>
+              </>
+            ) : (
+              <>
+                <Copy size={14} />
+                <span>Copy code</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Code Body */}
-      <div className="overflow-x-auto text-[13px] sm:text-[13.5px] leading-relaxed">
-        <SyntaxHighlighter
-          style={oneDark}
-          language={cleanLang === "code" || cleanLang === "text" ? "text" : cleanLang}
-          PreTag="div"
-          customStyle={{
-            margin: 0,
-            padding: "0.75rem 1rem",
-            backgroundColor: "#1e1e1e",
-            fontSize: "0.85rem",
-            lineHeight: "1.65",
-            fontFamily: "'Fira Code', 'Consolas', 'Monaco', 'Courier New', monospace",
-          }}
-          wrapLongLines={false}
-        >
-          {value}
-        </SyntaxHighlighter>
-      </div>
+      {/* Sandboxed Live Preview or Code Body */}
+      {showPreview && canPreview ? (
+        <div className="bg-white">
+          <iframe
+            title={`${cleanLang} preview`}
+            srcDoc={previewDoc}
+            // Strict isolation: NO allow-same-origin, so untrusted preview cannot access app cookies/localStorage/DOM
+            sandbox={isSvg ? "" : "allow-scripts"}
+            className="w-full h-72 border-0 bg-white"
+            referrerPolicy="no-referrer"
+          />
+        </div>
+      ) : (
+        <div className="overflow-x-auto text-[13px] sm:text-[13.5px] leading-relaxed">
+          <SyntaxHighlighter
+            style={oneDark}
+            language={cleanLang === "code" || cleanLang === "text" ? "text" : cleanLang}
+            PreTag="div"
+            customStyle={{
+              margin: 0,
+              padding: "0.75rem 1rem",
+              backgroundColor: "#1e1e1e",
+              fontSize: "0.85rem",
+              lineHeight: "1.65",
+              fontFamily: "'Fira Code', 'Consolas', 'Monaco', 'Courier New', monospace",
+            }}
+            wrapLongLines={false}
+          >
+            {value}
+          </SyntaxHighlighter>
+        </div>
+      )}
     </div>
   );
 };
@@ -84,6 +123,9 @@ export const Message = ({ message = {}, isUser = false, isLatest = false, onRege
   const content = message?.content || "";
   const timestamp = message?.timestamp;
   const modelUsed = message?.metadata?.model;
+  const sources = Array.isArray(message?.metadata?.sources)
+    ? message.metadata.sources
+    : [];
   const isStreaming = Boolean(message?.isStreaming);
   const typingDone = !isStreaming;
 
@@ -367,6 +409,27 @@ export const Message = ({ message = {}, isUser = false, isLatest = false, onRege
                   <span className="inline-block w-2 h-4 bg-emerald-500 ml-1 animate-pulse align-middle rounded-sm" />
                 )}
               </div>
+
+              {/* 📚 RAG Source Citations (when grounded on uploaded files) */}
+              {typingDone && sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-3">
+                  <span className="text-[11px] font-medium text-gray-500 mr-0.5">Sources:</span>
+                  {sources.map((src, sIdx) => (
+                    <span
+                      key={`${src.filename}-${src.chunkIndex}-${sIdx}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${
+                        darkMode
+                          ? "bg-emerald-950/30 border-emerald-500/30 text-emerald-300"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      }`}
+                    >
+                      <FileText size={11} className="shrink-0" />
+                      <span className="max-w-[160px] truncate">{src.filename}</span>
+                      <span className="opacity-70">#{Number(src.chunkIndex || 0) + 1}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Action Buttons & Metadata Bar (ChatGPT style) */}
               {typingDone && (
