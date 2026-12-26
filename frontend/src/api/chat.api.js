@@ -2,8 +2,15 @@ import apiClient from "./client";
 import { APP_CONFIG, STORAGE_KEYS } from "../utils/constants";
 
 export const chatAPI = {
-  getThreads: async (page = 1, limit = 20) => {
-    const response = await apiClient.get(`/chat/threads?page=${page}&limit=${limit}`);
+  getThreads: async (page = 1, limit = 20, search = "") => {
+    const params = new URLSearchParams({
+      page: String(page),
+      limit: String(limit),
+    });
+    if (typeof search === "string" && search.trim()) {
+      params.set("q", search.trim());
+    }
+    const response = await apiClient.get(`/chat/threads?${params.toString()}`);
     return response.data;
   },
 
@@ -17,11 +24,12 @@ export const chatAPI = {
     return response.data;
   },
 
-  updateThread: async (threadId, title, modelMode) => {
-    const response = await apiClient.patch(`/chat/thread/${threadId}`, {
-      title,
-      modelMode,
-    });
+  updateThread: async (threadId, title, modelMode, pinned = undefined) => {
+    const body = {};
+    if (title !== undefined && title !== null) body.title = title;
+    if (modelMode !== undefined && modelMode !== null) body.modelMode = modelMode;
+    if (typeof pinned === "boolean") body.pinned = pinned;
+    const response = await apiClient.patch(`/chat/thread/${threadId}`, body);
     return response.data;
   },
 
