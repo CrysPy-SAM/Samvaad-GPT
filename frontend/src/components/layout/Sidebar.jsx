@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Trash2, MessageSquare, Lock, X } from "lucide-react";
+import { Plus, Trash2, MessageSquare, Lock, X, Search, Pin } from "lucide-react";
 import { APP_CONFIG } from "../../utils/constants";
 import { useAuth } from "../../hooks/useAuth";
 import { useTheme } from "../../hooks/useTheme";
@@ -10,6 +10,9 @@ export const Sidebar = ({
   onNewChat,
   onSelectThread,
   onDeleteThread,
+  onTogglePin,
+  searchQuery = "",
+  onSearchChange,
   guestChatCount,
   onClearGuestChat,
   onClose,
@@ -50,6 +53,42 @@ export const Sidebar = ({
             </button>
           )}
         </div>
+
+        {/* 🔍 Search Chats Input (logged-in users) */}
+        {!isGuest && onSearchChange && (
+          <div className="relative mt-2.5">
+            <Search
+              size={14}
+              className={`absolute left-3 top-1/2 -translate-y-1/2 ${
+                darkMode ? "text-gray-500" : "text-gray-400"
+              }`}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search chats..."
+              aria-label="Search chats"
+              className={`w-full pl-8 pr-7 py-1.5 rounded-xl text-xs border outline-none transition-colors ${
+                darkMode
+                  ? "bg-white/5 border-white/10 text-gray-200 placeholder-gray-500 focus:border-emerald-500/50"
+                  : "bg-gray-50 border-gray-200 text-gray-800 placeholder-gray-400 focus:border-emerald-500"
+              }`}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                aria-label="Clear search"
+                className={`absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer ${
+                  darkMode ? "text-gray-400 hover:text-white" : "text-gray-400 hover:text-gray-700"
+                }`}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Guest Mode Banner */}
@@ -105,7 +144,7 @@ export const Sidebar = ({
       {!isGuest && threads.length > 0 && (
         <div className="px-4 pt-3 pb-1">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
-            Recent Chats
+            {searchQuery ? "Search Results" : "Recent Chats"}
           </span>
         </div>
       )}
@@ -117,56 +156,88 @@ export const Sidebar = ({
             className={`text-center py-12 px-4 ${darkMode ? "text-gray-500" : "text-gray-400"}`}
           >
             <p className="text-xs leading-relaxed">
-              {isGuest ? "Sign in to save chat history and resume anytime." : "No saved chats yet. Start a conversation!"}
+              {isGuest
+                ? "Sign in to save chat history and resume anytime."
+                : searchQuery
+                ? `No chats matching "${searchQuery}".`
+                : "No saved chats yet. Start a conversation!"}
             </p>
           </div>
         ) : (
-          threads.map((thread) => (
-            <div
-              key={thread.threadId}
-              onClick={() => onSelectThread(thread.threadId)}
-              className={`group flex items-center gap-2.5 px-3 py-2 rounded-xl cursor-pointer transition-all ${
-                currentThreadId === thread.threadId
-                  ? darkMode
-                    ? "bg-white/10 text-white font-medium shadow-xs"
-                    : "bg-gray-200 text-gray-900 font-medium shadow-xs"
-                  : darkMode
-                  ? "hover:bg-white/5 text-gray-400 hover:text-gray-200"
-                  : "hover:bg-gray-100 text-gray-600 hover:text-gray-900"
-              }`}
-            >
-              <MessageSquare
-                size={15}
-                className={`shrink-0 ${
+          threads.map((thread) => {
+            const isPinned = Boolean(thread.pinned);
+            return (
+              <div
+                key={thread.threadId}
+                onClick={() => onSelectThread(thread.threadId)}
+                className={`group flex items-center gap-2 px-3 py-2 rounded-xl cursor-pointer transition-all ${
                   currentThreadId === thread.threadId
-                    ? "text-emerald-500"
+                    ? darkMode
+                      ? "bg-white/10 text-white font-medium shadow-xs"
+                      : "bg-gray-200 text-gray-900 font-medium shadow-xs"
                     : darkMode
-                    ? "text-gray-500 group-hover:text-gray-400"
-                    : "text-gray-400 group-hover:text-gray-600"
+                    ? "hover:bg-white/5 text-gray-400 hover:text-gray-200"
+                    : "hover:bg-gray-100 text-gray-600 hover:text-gray-900"
                 }`}
-              />
-              <span className="flex-1 truncate text-xs">
-                {thread.title}
-              </span>
-
-              {/* Delete button: touch friendly on mobile, hover on desktop */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteThread(thread.threadId);
-                }}
-                className={`p-1.5 rounded-lg transition-all shrink-0 ${
-                  darkMode
-                    ? "hover:bg-red-500/20 text-gray-400 hover:text-red-400 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
-                    : "hover:bg-red-100 text-gray-400 hover:text-red-600 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
-                }`}
-                title="Delete chat"
-                aria-label="Delete chat"
               >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          ))
+                {isPinned ? (
+                  <Pin size={14} className="shrink-0 text-amber-400 rotate-45" />
+                ) : (
+                  <MessageSquare
+                    size={15}
+                    className={`shrink-0 ${
+                      currentThreadId === thread.threadId
+                        ? "text-emerald-500"
+                        : darkMode
+                        ? "text-gray-500 group-hover:text-gray-400"
+                        : "text-gray-400 group-hover:text-gray-600"
+                    }`}
+                  />
+                )}
+                <span className="flex-1 truncate text-xs">{thread.title}</span>
+
+                {/* Pin / Unpin button */}
+                {onTogglePin && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTogglePin(thread.threadId, !isPinned);
+                    }}
+                    className={`p-1 rounded-lg transition-all shrink-0 cursor-pointer ${
+                      isPinned
+                        ? "text-amber-400 opacity-100 hover:bg-amber-500/20"
+                        : darkMode
+                        ? "hover:bg-white/10 text-gray-400 hover:text-amber-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100"
+                        : "hover:bg-gray-200 text-gray-400 hover:text-amber-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100"
+                    }`}
+                    title={isPinned ? "Unpin chat" : "Pin chat"}
+                    aria-label={isPinned ? "Unpin chat" : "Pin chat"}
+                  >
+                    <Pin size={12} />
+                  </button>
+                )}
+
+                {/* Delete button */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteThread(thread.threadId);
+                  }}
+                  className={`p-1 rounded-lg transition-all shrink-0 cursor-pointer ${
+                    darkMode
+                      ? "hover:bg-red-500/20 text-gray-400 hover:text-red-400 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
+                      : "hover:bg-red-100 text-gray-400 hover:text-red-600 opacity-80 sm:opacity-0 sm:group-hover:opacity-100"
+                  }`}
+                  title="Delete chat"
+                  aria-label="Delete chat"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            );
+          })
         )}
       </div>
     </div>
