@@ -3,7 +3,8 @@ import Thread from "../models/Thread.js";
 import User from "../models/User.js";
 import { v4 as uuidv4 } from "uuid";
 import { ApiError } from "../utils/response.js";
-import { aiService } from "../services/aiService.js";
+import { aiService, DEFAULT_SYSTEM_PROMPT } from "../services/aiService.js";
+import { ragService } from "../services/ragService.js";
 import { CONSTANTS } from "../config/constants.js";
 import { logger } from "../utils/logger.js";
 
@@ -46,10 +47,22 @@ export const chatController = {
         ? new mongoose.Types.ObjectId(userId)
         : userId;
 
+      const matchQuery = { userId: userObjectId, archived: { $ne: true } };
+
+      // Safe escaped search query across title & message content
+      if (typeof req.query.q === "string" && req.query.q.trim().length > 0) {
+        const safeQ = req.query.q.trim().slice(0, 100);
+        const escapedQ = safeQ.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        matchQuery.$or = [
+          { title: { $regex: escapedQ, $options: "i" } },
+          { "messages.content": { $regex: escapedQ, $options: "i" } },
+        ];
+      }
+
       const [threads, total] = await Promise.all([
         Thread.aggregate([
-          { $match: { userId: userObjectId, archived: { $ne: true } } },
-          { $sort: { updatedAt: -1 } },
+          { $match: matchQuery },
+          { $sort: { pinned: -1, updatedAt: -1 } },
           { $skip: skip },
           { $limit: limit },
           {
@@ -57,6 +70,7 @@ export const chatController = {
               _id: 0,
               threadId: 1,
               title: 1,
+              pinned: { $ifNull: ["$pinned", false] },
               updatedAt: 1,
               createdAt: 1,
               settings: 1,
@@ -78,7 +92,7 @@ export const chatController = {
             },
           },
         ]),
-        Thread.countDocuments({ userId: userObjectId, archived: { $ne: true } }),
+        Thread.countDocuments(matchQuery),
       ]);
 
       res.status(200).json({
@@ -161,7 +175,7 @@ export const chatController = {
   updateThread: async (req, res, next) => {
     try {
       const { threadId } = req.params;
-      const { title, modelMode } = req.body;
+      const { title, modelMode, pinned } = req.body;
       const userId = req.user?.id || req.user?._id;
       if (!userId) throw new ApiError(401, "Unauthorized");
 
@@ -178,6 +192,13 @@ export const chatController = {
         updateData["settings.model"] = validatedModel;
       }
 
+      if (pinned !== undefined) {
+        if (typeof pinned !== "boolean") {
+          throw new ApiError(400, "pinned must be a boolean");
+        }
+        updateData.pinned = pinned;
+      }
+
       const thread = await Thread.findOneAndUpdate(
         { threadId, userId },
         { $set: updateData },
@@ -189,6 +210,7 @@ export const chatController = {
       res.status(200).json({
         threadId: thread.threadId,
         title: thread.title,
+        pinned: Boolean(thread.pinned),
         settings: thread.settings,
         updatedAt: thread.updatedAt,
       });
@@ -206,6 +228,10 @@ export const chatController = {
 
       const deletedThread = await Thread.findOneAndDelete({ threadId, userId });
       if (!deletedThread) throw new ApiError(404, "Thread not found");
+
+      await ragService.deleteThreadChunks({ userId, threadId }).catch((err) => {
+        logger.warn("⚠️ Failed to delete RAG chunks for thread:", err.message);
+      });
 
       logger.info(`Thread deleted: ${threadId}`);
       res.status(200).json({
@@ -304,16 +330,43 @@ export const chatController = {
         selectedModel = user?.preferences?.aiModel || "fast";
       }
 
+      // Retrieve relevant RAG document chunks if this thread has indexed files
+      let systemPrompt = null;
+      let ragSources = [];
+      try {
+        const ragResult = await ragService.retrieveRelevantChunks({
+          userId,
+          threadId: thread.threadId,
+          query: trimmedMessage,
+          topK: 4,
+        });
+        if (ragResult.chunks.length > 0) {
+          systemPrompt = ragService.buildRagSystemPrompt(
+            DEFAULT_SYSTEM_PROMPT,
+            ragResult.chunks
+          );
+          ragSources = ragResult.chunks.map((c) => ({
+            filename: c.filename,
+            chunkIndex: c.chunkIndex,
+            score: c.score,
+          }));
+        }
+      } catch (ragErr) {
+        logger.warn("⚠️ RAG retrieval skipped:", ragErr.message);
+      }
+
       // Get AI response (throws ApiError(503) on failure — never saved to DB)
       const assistantReply = await aiService.getAIResponse(
         conversationHistory,
-        selectedModel
+        selectedModel,
+        systemPrompt
       );
       const assistantMessage = {
         role: "assistant",
         content: assistantReply.slice(0, 32000),
         metadata: {
           model: selectedModel,
+          ...(ragSources.length > 0 ? { sources: ragSources } : {}),
         },
       };
       thread.messages.push(assistantMessage);
@@ -335,11 +388,12 @@ export const chatController = {
           role: "assistant",
           content: assistantMessage.content,
           timestamp: new Date(),
-          metadata: { model: selectedModel },
+          metadata: assistantMessage.metadata,
         },
         threadId: thread.threadId,
         title: thread.title,
         modelUsed: selectedModel,
+        ...(ragSources.length > 0 ? { sources: ragSources } : {}),
       });
     } catch (err) {
       next(err);
@@ -464,11 +518,39 @@ export const chatController = {
           modelUsed: selectedModel,
         });
 
+        // Retrieve relevant RAG chunks for authenticated thread Q&A
+        let systemPrompt = null;
+        let ragSources = [];
+        if (thread && userId) {
+          try {
+            const ragResult = await ragService.retrieveRelevantChunks({
+              userId,
+              threadId: thread.threadId,
+              query: userMessageText,
+              topK: 4,
+            });
+            if (ragResult.chunks.length > 0) {
+              systemPrompt = ragService.buildRagSystemPrompt(
+                DEFAULT_SYSTEM_PROMPT,
+                ragResult.chunks
+              );
+              ragSources = ragResult.chunks.map((c) => ({
+                filename: c.filename,
+                chunkIndex: c.chunkIndex,
+                score: c.score,
+              }));
+            }
+          } catch (ragErr) {
+            logger.warn("⚠️ RAG stream retrieval skipped:", ragErr.message);
+          }
+        }
+
         const result = await aiService.streamAIResponse(
           conversationHistory,
           selectedModel,
           {
             signal: abortController.signal,
+            systemPrompt,
             onChunk: (token) => {
               writeSSE({ type: "token", content: token });
             },
@@ -481,18 +563,22 @@ export const chatController = {
         }
 
         const safeReply = result.text.slice(0, 32000);
+        const msgMetadata = {
+          model: selectedModel,
+          ...(ragSources.length > 0 ? { sources: ragSources } : {}),
+        };
         const assistantMessage = {
           role: "assistant",
           content: safeReply,
           timestamp: new Date(),
-          metadata: { model: selectedModel },
+          metadata: msgMetadata,
         };
 
         if (thread) {
           thread.messages.push({
             role: "assistant",
             content: safeReply,
-            metadata: { model: selectedModel },
+            metadata: msgMetadata,
           });
 
           if (thread.title === "New Chat" && thread.messages.length >= 2) {
@@ -510,6 +596,7 @@ export const chatController = {
           message: assistantMessage,
           ...(thread ? { threadId: thread.threadId, title: thread.title } : {}),
           modelUsed: selectedModel,
+          ...(ragSources.length > 0 ? { sources: ragSources } : {}),
         });
 
         if (!res.writableEnded) res.end();
@@ -543,6 +630,10 @@ export const chatController = {
       );
 
       if (!thread) throw new ApiError(404, "Thread not found");
+
+      await ragService.deleteThreadChunks({ userId, threadId }).catch((err) => {
+        logger.warn("⚠️ Failed to clear RAG chunks for thread:", err.message);
+      });
 
       res.status(200).json({
         success: true,
