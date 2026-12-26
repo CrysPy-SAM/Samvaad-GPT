@@ -39,9 +39,12 @@ function App() {
     messages,
     isLoading,
     isStreaming,
+    searchQuery,
     error,
     setError,
     fetchThreads,
+    handleSearchChange,
+    togglePinThread,
     loadThread,
     sendMessage,
     stopGenerating,
@@ -298,6 +301,43 @@ function App() {
     }
   };
 
+  // 📥 Export active conversation as Markdown (.md) or Plain Text (.txt)
+  const handleExportChat = (format = "md") => {
+    if (!messages || messages.length === 0) return;
+
+    const activeThread = threads.find((t) => t.threadId === currentThreadId);
+    const title = activeThread?.title || "Samvaad-GPT Chat";
+    const safeFileBase = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 50) || "samvaad-chat";
+
+    let output = "";
+    if (format === "md") {
+      output = `# ${title}\n\n_Exported from Samvaad-GPT_\n\n---\n\n`;
+      output += messages
+        .map((m) => `### ${m.role === "user" ? "You" : "Samvaad-GPT"}\n\n${m.content || ""}\n`)
+        .join("\n---\n\n");
+    } else {
+      output = `${title}\nExported from Samvaad-GPT\n${"=".repeat(40)}\n\n`;
+      output += messages
+        .map((m) => `[${m.role === "user" ? "You" : "Samvaad-GPT"}]\n${m.content || ""}\n`)
+        .join("\n----------------------------------------\n\n");
+    }
+
+    const mime = format === "md" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8";
+    const blob = new Blob([output], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${safeFileBase}.${format}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div
       className={`flex h-screen min-h-[100dvh] max-h-[100dvh] ${
@@ -334,6 +374,9 @@ function App() {
             if (isMobile) setIsSidebarOpen(false);
           }}
           onDeleteThread={deleteThread}
+          onTogglePin={togglePinThread}
+          searchQuery={searchQuery}
+          onSearchChange={handleSearchChange}
           guestChatCount={guestChatCount}
           onClearGuestChat={handleClearGuestChat}
           user={user}
@@ -356,6 +399,8 @@ function App() {
           user={user}
           isGuest={isGuest}
           onLogout={handleLogout}
+          canExport={messages.length > 0}
+          onExportChat={handleExportChat}
         />
 
         <div className="flex-1 overflow-y-auto px-2.5 sm:px-4 py-3 sm:py-6">
