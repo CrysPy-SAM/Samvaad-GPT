@@ -92,8 +92,91 @@ const createLinkedSignal = (externalSignal, timeoutMs) => {
   return { signal: controller.signal, cleanup };
 };
 
+// Safely validate and extract clickable web citations from Groq browser_search tool output
+export const extractWebSources = (executedTools) => {
+  if (!Array.isArray(executedTools) || executedTools.length === 0) return [];
+
+  const seen = new Set();
+  const sources = [];
+
+  const pushSource = (rawTitle, rawUrl) => {
+    if (typeof rawUrl !== "string") return;
+    const trimmedUrl = rawUrl.trim();
+    let parsed;
+    try {
+      parsed = new URL(trimmedUrl);
+    } catch {
+      return;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+    if (seen.has(parsed.href)) return;
+    seen.add(parsed.href);
+
+    const safeTitle =
+      typeof rawTitle === "string" && rawTitle.trim().length > 0
+        ? rawTitle.replace(/[\r\n]+/g, " ").trim().slice(0, 120)
+        : parsed.hostname.replace(/^www\./, "");
+
+    sources.push({ title: safeTitle, url: parsed.href });
+  };
+
+  for (const tool of executedTools) {
+    if (!tool || typeof tool !== "object") continue;
+
+    // Shape 1: tool.search_results as array or object with .results
+    const sr = tool.search_results;
+    const resultList = Array.isArray(sr)
+      ? sr
+      : Array.isArray(sr?.results)
+      ? sr.results
+      : Array.isArray(tool.results)
+      ? tool.results
+      : [];
+
+    for (const item of resultList) {
+      if (item && typeof item === "object") {
+        pushSource(item.title || item.name, item.url || item.link);
+      }
+      if (sources.length >= 8) return sources;
+    }
+
+    // Shape 2: tool.output JSON string containing results
+    if (typeof tool.output === "string" && tool.output.length < 50000) {
+      try {
+        const parsedOut = JSON.parse(tool.output);
+        const outList = Array.isArray(parsedOut?.results)
+          ? parsedOut.results
+          : Array.isArray(parsedOut)
+          ? parsedOut
+          : [];
+        for (const item of outList) {
+          if (item && typeof item === "object") {
+            pushSource(item.title || item.name, item.url || item.link);
+          }
+          if (sources.length >= 8) return sources;
+        }
+      } catch {
+        // non-JSON output, safely ignore
+      }
+    }
+  }
+
+  return sources;
+};
+
+export const applyPersona = (basePrompt, persona) => {
+  const safeKey =
+    typeof persona === "string" &&
+    Object.prototype.hasOwnProperty.call(CONSTANTS.PERSONA_PROMPTS, persona)
+      ? persona
+      : "default";
+  const personaInstruction = CONSTANTS.PERSONA_PROMPTS[safeKey];
+  if (!personaInstruction) return basePrompt;
+  return `${basePrompt}\n\n### Active Persona Style:\n${personaInstruction}`;
+};
+
 // Shared SSE line parser for both Groq (OpenAI format) and Gemini (?alt=sse)
-const consumeSSEStream = async (response, extractText, onChunk, signal) => {
+const consumeSSEStream = async (response, extractPayload, onChunk, onMetaTool, signal) => {
   if (!response.body) {
     throw new Error("Upstream response has no readable body");
   }
@@ -103,6 +186,17 @@ const consumeSSEStream = async (response, extractText, onChunk, signal) => {
   let buffer = "";
   let fullText = "";
 
+  const handleParsed = (parsed) => {
+    const { text, executedTools } = extractPayload(parsed);
+    if (Array.isArray(executedTools) && executedTools.length > 0 && onMetaTool) {
+      onMetaTool(executedTools);
+    }
+    if (text && typeof text === "string") {
+      fullText += text;
+      if (onChunk) onChunk(text);
+    }
+  };
+
   try {
     while (true) {
       if (signal?.aborted) break;
@@ -111,7 +205,6 @@ const consumeSSEStream = async (response, extractText, onChunk, signal) => {
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
-      // Retain incomplete trailing line for the next chunk
       buffer = lines.pop() ?? "";
 
       for (const rawLine of lines) {
@@ -128,26 +221,16 @@ const consumeSSEStream = async (response, extractText, onChunk, signal) => {
           continue;
         }
 
-        const chunk = extractText(parsed);
-        if (chunk && typeof chunk === "string") {
-          fullText += chunk;
-          if (onChunk) onChunk(chunk);
-        }
+        handleParsed(parsed);
       }
     }
 
-    // Flush any remaining buffered line
     const tail = buffer.trim();
     if (tail.startsWith("data:")) {
       const payload = tail.slice(5).trim();
       if (payload && payload !== "[DONE]") {
         try {
-          const parsed = JSON.parse(payload);
-          const chunk = extractText(parsed);
-          if (chunk && typeof chunk === "string") {
-            fullText += chunk;
-            if (onChunk) onChunk(chunk);
-          }
+          handleParsed(JSON.parse(payload));
         } catch {
           // ignore malformed trailing frame
         }
@@ -164,15 +247,27 @@ const consumeSSEStream = async (response, extractText, onChunk, signal) => {
   return fullText;
 };
 
-// ⚡ GROQ API (Buffered)
-const getGroqResponse = async (messages, config) => {
+// ⚡ GROQ API (Buffered, optional built-in browser_search)
+const getGroqResponse = async (messages, config, { webSearch = false } = {}) => {
   if (!ENV.GROQ_API_KEY) {
     logger.warn("⚠️ Groq API key not configured");
     return null;
   }
 
+  const effectiveConfig = webSearch ? CONSTANTS.AI_MODELS.PRO : config;
+  const body = {
+    model: effectiveConfig.model || CONSTANTS.AI_MODELS.FAST.model,
+    messages,
+    temperature: effectiveConfig.temperature,
+    max_tokens: effectiveConfig.maxTokens,
+    top_p: effectiveConfig.topP,
+    ...(webSearch
+      ? { tools: [{ type: "browser_search" }], tool_choice: "auto" }
+      : {}),
+  };
+
   try {
-    const response = await fetch(
+    let response = await fetch(
       "https://api.groq.com/openai/v1/chat/completions",
       {
         method: "POST",
@@ -180,16 +275,30 @@ const getGroqResponse = async (messages, config) => {
           Authorization: `Bearer ${ENV.GROQ_API_KEY}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: config.model || CONSTANTS.AI_MODELS.FAST.model,
-          messages,
-          temperature: config.temperature,
-          max_tokens: config.maxTokens,
-          top_p: config.topP,
-        }),
-        signal: AbortSignal.timeout(25000),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(webSearch ? 40000 : 25000),
       }
     );
+
+    // Graceful retry without browser_search if upstream rejects the tool param
+    if (webSearch && response.status === 400) {
+      logger.warn("⚠️ Groq rejected browser_search tool param; retrying without web search");
+      const fallbackBody = { ...body };
+      delete fallbackBody.tools;
+      delete fallbackBody.tool_choice;
+      response = await fetch(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ENV.GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(fallbackBody),
+          signal: AbortSignal.timeout(25000),
+        }
+      );
+    }
 
     const data = await response.json().catch(() => ({}));
 
@@ -199,32 +308,54 @@ const getGroqResponse = async (messages, config) => {
       return null;
     }
 
-    const content = data?.choices?.[0]?.message?.content;
+    const message = data?.choices?.[0]?.message;
+    const content = message?.content;
     if (!content || typeof content !== "string" || content.trim().length === 0) {
       logger.warn("⚠️ Groq returned empty or non-string content");
       return null;
     }
 
+    const webSources = webSearch ? extractWebSources(message?.executed_tools) : [];
     logger.success("✅ Groq Response received, length:", content.trim().length);
-    return content.trim();
+    return { text: content.trim(), webSources };
   } catch (err) {
     logger.error("❌ Groq Request Error:", err.message);
     return null;
   }
 };
 
-// ⚡ GROQ API (Real-Time SSE Streaming)
-const streamGroqResponse = async (messages, config, onChunk, externalSignal) => {
+// ⚡ GROQ API (Real-Time SSE Streaming, optional built-in browser_search)
+const streamGroqResponse = async (
+  messages,
+  config,
+  onChunk,
+  externalSignal,
+  { webSearch = false } = {}
+) => {
   if (!ENV.GROQ_API_KEY) {
     logger.warn("⚠️ Groq API key not configured");
-    return { text: null, emitted: false };
+    return { text: null, emitted: false, webSources: [] };
   }
 
+  const effectiveConfig = webSearch ? CONSTANTS.AI_MODELS.PRO : config;
   const { signal, cleanup } = createLinkedSignal(externalSignal, 60000);
   let emitted = false;
+  const collectedTools = [];
+
+  const body = {
+    model: effectiveConfig.model || CONSTANTS.AI_MODELS.FAST.model,
+    messages,
+    temperature: effectiveConfig.temperature,
+    max_tokens: effectiveConfig.maxTokens,
+    top_p: effectiveConfig.topP,
+    stream: true,
+    ...(webSearch
+      ? { tools: [{ type: "browser_search" }], tool_choice: "auto" }
+      : {}),
+  };
 
   try {
-    const response = await fetch(
+    let response = await fetch(
       "https://api.groq.com/openai/v1/chat/completions",
       {
         method: "POST",
@@ -233,47 +364,71 @@ const streamGroqResponse = async (messages, config, onChunk, externalSignal) => 
           "Content-Type": "application/json",
           Accept: "text/event-stream",
         },
-        body: JSON.stringify({
-          model: config.model || CONSTANTS.AI_MODELS.FAST.model,
-          messages,
-          temperature: config.temperature,
-          max_tokens: config.maxTokens,
-          top_p: config.topP,
-          stream: true,
-        }),
+        body: JSON.stringify(body),
         signal,
       }
     );
+
+    if (webSearch && response.status === 400) {
+      logger.warn("⚠️ Groq stream rejected browser_search tool; retrying without web search");
+      const fallbackBody = { ...body };
+      delete fallbackBody.tools;
+      delete fallbackBody.tool_choice;
+      response = await fetch(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ENV.GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify(fallbackBody),
+          signal,
+        }
+      );
+    }
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
       const errMsg = errData?.error?.message || `HTTP ${response.status}`;
       logger.error("❌ Groq Stream Error:", errMsg);
-      return { text: null, emitted: false };
+      return { text: null, emitted: false, webSources: [] };
     }
 
     const text = await consumeSSEStream(
       response,
-      (data) => data?.choices?.[0]?.delta?.content || "",
+      (data) => {
+        const delta = data?.choices?.[0]?.delta;
+        const msg = data?.choices?.[0]?.message;
+        return {
+          text: delta?.content || "",
+          executedTools: delta?.executed_tools || msg?.executed_tools || null,
+        };
+      },
       (chunk) => {
         emitted = true;
         onChunk(chunk);
+      },
+      (tools) => {
+        collectedTools.push(...tools);
       },
       signal
     );
 
     if (!text || text.trim().length === 0) {
-      return { text: null, emitted };
+      return { text: null, emitted, webSources: extractWebSources(collectedTools) };
     }
 
+    const webSources = webSearch ? extractWebSources(collectedTools) : [];
     logger.success("✅ Groq Stream complete, length:", text.trim().length);
-    return { text: text.trim(), emitted };
+    return { text: text.trim(), emitted, webSources };
   } catch (err) {
     if (externalSignal?.aborted) {
-      return { text: null, emitted, aborted: true };
+      return { text: null, emitted, aborted: true, webSources: [] };
     }
     logger.error("❌ Groq Stream Request Error:", err.message);
-    return { text: null, emitted };
+    return { text: null, emitted, webSources: [] };
   } finally {
     cleanup();
   }
@@ -403,13 +558,16 @@ const streamGeminiResponse = async (messages, config, onChunk, externalSignal) =
       response,
       (data) => {
         const parts = data?.candidates?.[0]?.content?.parts;
-        if (!Array.isArray(parts)) return "";
-        return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("");
+        if (!Array.isArray(parts)) return { text: "" };
+        return {
+          text: parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join(""),
+        };
       },
       (chunk) => {
         emitted = true;
         onChunk(chunk);
       },
+      null,
       signal
     );
 
@@ -432,20 +590,83 @@ const streamGeminiResponse = async (messages, config, onChunk, externalSignal) =
 
 // 🎯 MAIN AI SERVICE
 export const aiService = {
+  extractWebSources,
+  applyPersona,
+
+  // Lightweight 3–5 word smart chat title generator (never throws; returns null on failure)
+  generateChatTitle: async (firstUserMessage) => {
+    if (!ENV.GROQ_API_KEY || typeof firstUserMessage !== "string") return null;
+    const clean = firstUserMessage.trim().slice(0, 300);
+    if (!clean) return null;
+
+    try {
+      const response = await fetch(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ENV.GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: CONSTANTS.AI_MODELS.FAST.model,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "Generate a concise 3 to 5 word title summarizing the user's message. Output ONLY the plain title with no quotes, markdown, or trailing punctuation.",
+              },
+              { role: "user", content: clean },
+            ],
+            temperature: 0.3,
+            max_tokens: 20,
+          }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+
+      if (!response.ok) return null;
+      const data = await response.json().catch(() => ({}));
+      const rawTitle = data?.choices?.[0]?.message?.content;
+      if (typeof rawTitle !== "string") return null;
+
+      const sanitized = rawTitle
+        .replace(/[`"*#_]/g, "")
+        .replace(/[\r\n]+/g, " ")
+        .trim()
+        .slice(0, 60);
+
+      return sanitized.length >= 2 ? sanitized : null;
+    } catch {
+      return null;
+    }
+  },
+
   getAIResponse: async (
     messages,
     modelMode = "fast",
-    systemPrompt = null
+    systemPrompt = null,
+    { webSearch = false, persona = "default" } = {}
   ) => {
     const modelConfig = resolveModelConfig(modelMode);
-    const apiMessages = sanitizeConversation(messages, systemPrompt);
+    const effectiveSystem = applyPersona(systemPrompt || DEFAULT_SYSTEM_PROMPT, persona);
+    const apiMessages = sanitizeConversation(messages, effectiveSystem);
 
-    logger.info(`Using ${modelConfig.name} (${modelConfig.provider})`);
+    logger.info(
+      `Using ${webSearch ? "Web Search (GPT OSS 120B)" : modelConfig.name} (${
+        webSearch ? "groq" : modelConfig.provider
+      })`
+    );
 
     let response = null;
+    let webSources = [];
 
-    if (modelConfig.provider === "groq") {
-      response = await getGroqResponse(apiMessages, modelConfig);
+    if (webSearch || modelConfig.provider === "groq") {
+      const groqRes = await getGroqResponse(apiMessages, modelConfig, { webSearch });
+      if (groqRes) {
+        response = typeof groqRes === "string" ? groqRes : groqRes.text;
+        webSources = groqRes.webSources || [];
+      }
       if (!response && ENV.GEMINI_API_KEY) {
         logger.warn("Groq primary request failed. Attempting Gemini fallback...");
         response = await getGeminiResponse(apiMessages, CONSTANTS.AI_MODELS.CREATIVE);
@@ -454,7 +675,8 @@ export const aiService = {
       response = await getGeminiResponse(apiMessages, modelConfig);
       if (!response && ENV.GROQ_API_KEY) {
         logger.warn("Gemini primary request failed. Attempting Groq fallback...");
-        response = await getGroqResponse(apiMessages, CONSTANTS.AI_MODELS.FAST);
+        const groqRes = await getGroqResponse(apiMessages, CONSTANTS.AI_MODELS.FAST);
+        response = groqRes ? (typeof groqRes === "string" ? groqRes : groqRes.text) : null;
       }
     } else {
       throw new ApiError(400, `Unknown AI provider: ${modelConfig.provider}`);
@@ -468,6 +690,10 @@ export const aiService = {
       );
     }
 
+    // Preserve string return type when caller doesn't request webSearch metadata
+    if (webSearch) {
+      return { text: response.trim(), webSources };
+    }
     return response.trim();
   },
 
@@ -475,18 +701,25 @@ export const aiService = {
   streamAIResponse: async (
     messages,
     modelMode = "fast",
-    { onChunk, signal, systemPrompt = null } = {}
+    { onChunk, signal, systemPrompt = null, webSearch = false, persona = "default" } = {}
   ) => {
     const modelConfig = resolveModelConfig(modelMode);
-    const apiMessages = sanitizeConversation(messages, systemPrompt);
+    const effectiveSystem = applyPersona(systemPrompt || DEFAULT_SYSTEM_PROMPT, persona);
+    const apiMessages = sanitizeConversation(messages, effectiveSystem);
     const emit = typeof onChunk === "function" ? onChunk : () => {};
 
-    logger.info(`Streaming with ${modelConfig.name} (${modelConfig.provider})`);
+    logger.info(
+      `Streaming with ${webSearch ? "Web Search (GPT OSS 120B)" : modelConfig.name} (${
+        webSearch ? "groq" : modelConfig.provider
+      })`
+    );
 
     let result;
 
-    if (modelConfig.provider === "groq") {
-      result = await streamGroqResponse(apiMessages, modelConfig, emit, signal);
+    if (webSearch || modelConfig.provider === "groq") {
+      result = await streamGroqResponse(apiMessages, modelConfig, emit, signal, {
+        webSearch,
+      });
       if (!result.text && !result.emitted && !result.aborted && ENV.GEMINI_API_KEY) {
         logger.warn("Groq stream failed before first token. Falling back to Gemini stream...");
         result = await streamGeminiResponse(
@@ -512,7 +745,7 @@ export const aiService = {
     }
 
     if (result?.aborted || signal?.aborted) {
-      return { text: null, aborted: true };
+      return { text: null, aborted: true, webSources: [] };
     }
 
     if (!result?.text) {
@@ -522,7 +755,7 @@ export const aiService = {
       );
     }
 
-    return { text: result.text, aborted: false };
+    return { text: result.text, aborted: false, webSources: result.webSources || [] };
   },
 
   getAvailableModels: () => {
