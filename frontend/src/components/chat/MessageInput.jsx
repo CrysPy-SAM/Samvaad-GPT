@@ -14,7 +14,16 @@ import {
   X,
   Shuffle,
   Square,
+  Globe,
 } from "lucide-react";
+
+const PERSONA_OPTIONS = [
+  { id: "default", label: "Default" },
+  { id: "coder", label: "Coder" },
+  { id: "hinglish", label: "Hinglish" },
+  { id: "tutor", label: "Tutor" },
+  { id: "concise", label: "Concise" },
+];
 import { useTheme } from "../../hooks/useTheme";
 
 const SpeechRecognition =
@@ -105,6 +114,10 @@ export const MessageInput = ({
   isLoading,
   isStreaming = false,
   isAnalyzing,
+  webSearch = false,
+  onToggleWebSearch,
+  persona = "default",
+  onPersonaChange,
   placeholder = "Message Samvaad-GPT...",
 }) => {
   const { darkMode } = useTheme();
@@ -382,6 +395,62 @@ export const MessageInput = ({
         >
           <Loader2 className="animate-spin text-blue-500" size={16} />
           <span className="font-medium">Analyzing file content with AI...</span>
+        </div>
+      )}
+
+      {/* 🌐 Live Web Search & Persona Mode Toolbar */}
+      {(onToggleWebSearch || onPersonaChange) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 mb-1.5 select-none">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {onToggleWebSearch && (
+              <button
+                type="button"
+                onClick={onToggleWebSearch}
+                disabled={disabled || isLoading || isStreaming}
+                aria-pressed={webSearch}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all cursor-pointer disabled:opacity-50 ${
+                  webSearch
+                    ? "bg-blue-600/20 border-blue-500/50 text-blue-400 shadow-2xs"
+                    : darkMode
+                    ? "bg-white/5 border-white/10 text-gray-400 hover:text-gray-200 hover:bg-white/10"
+                    : "bg-gray-100 border-gray-200 text-gray-600 hover:text-gray-900 hover:bg-gray-200"
+                }`}
+                title="Toggle live web search powered by Groq browser_search"
+              >
+                <Globe size={12} className={webSearch ? "text-blue-400" : ""} />
+                <span>{webSearch ? "Web Search ON" : "Web Search"}</span>
+              </button>
+            )}
+
+            {onPersonaChange && (
+              <select
+                value={persona}
+                onChange={(e) => onPersonaChange(e.target.value)}
+                disabled={disabled || isLoading || isStreaming}
+                aria-label="Select AI persona"
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border outline-none cursor-pointer transition-colors disabled:opacity-50 ${
+                  darkMode
+                    ? "bg-white/5 border-white/10 text-gray-300 hover:bg-white/10"
+                    : "bg-gray-100 border-gray-200 text-gray-700 hover:bg-gray-200"
+                }`}
+              >
+                {PERSONA_OPTIONS.map((p) => (
+                  <option
+                    key={p.id}
+                    value={p.id}
+                    className={darkMode ? "bg-[#1f1f1f] text-white" : "bg-white text-gray-900"}
+                  >
+                    Mode: {p.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          {webSearch && (
+            <span className="text-[10px] text-blue-400/90 hidden sm:inline">
+              Uses GPT OSS 120B live browsing
+            </span>
+          )}
         </div>
       )}
 
