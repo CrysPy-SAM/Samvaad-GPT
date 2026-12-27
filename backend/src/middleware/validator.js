@@ -6,7 +6,7 @@ const PHONE_DIGITS_REGEX = /^\+?\d[\d\s\-()]{8,20}$/;
 const THREAD_ID_REGEX = /^[a-zA-Z0-9_-]{8,80}$/;
 
 export const validateChatMessage = (req, res, next) => {
-  const { message, modelMode, threadId } = req.body;
+  const { message, modelMode, threadId, webSearch, persona } = req.body;
 
   if (!message || typeof message !== "string") {
     return next(new ApiError(400, "Message is required and must be a string"));
@@ -35,6 +35,18 @@ export const validateChatMessage = (req, res, next) => {
     (typeof threadId !== "string" || !THREAD_ID_REGEX.test(threadId))
   ) {
     return next(new ApiError(400, "Invalid thread ID format"));
+  }
+
+  if (webSearch !== undefined && typeof webSearch !== "boolean") {
+    return next(new ApiError(400, "webSearch must be a boolean"));
+  }
+
+  if (
+    persona !== undefined &&
+    persona !== null &&
+    (typeof persona !== "string" || !CONSTANTS.VALID_PERSONAS.includes(persona))
+  ) {
+    return next(new ApiError(400, "Invalid persona specified"));
   }
 
   next();
