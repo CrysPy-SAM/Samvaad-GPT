@@ -45,6 +45,7 @@ function App() {
     fetchThreads,
     handleSearchChange,
     togglePinThread,
+    renameThread,
     loadThread,
     sendMessage,
     stopGenerating,
@@ -83,6 +84,8 @@ function App() {
     STORAGE_KEYS.MODEL_MODE,
     "fast"
   );
+  const [webSearch, setWebSearch] = useState(false);
+  const [persona, setPersona] = useLocalStorage("samvaadPersona", "default");
 
   const [guestMessages, setGuestMessages, clearGuestMessages] = useLocalStorage(
     STORAGE_KEYS.GUEST_MESSAGES,
@@ -187,7 +190,10 @@ function App() {
     setError(null);
 
     try {
-      const data = await sendMessage(text, selectedModel);
+      const data = await sendMessage(text, selectedModel, {
+        webSearch,
+        persona,
+      });
       if (isGuest && data?.success) {
         const nextCount = (guestChatCount || 0) + 1;
         setGuestChatCount(nextCount);
@@ -375,6 +381,7 @@ function App() {
           }}
           onDeleteThread={deleteThread}
           onTogglePin={togglePinThread}
+          onRenameThread={renameThread}
           searchQuery={searchQuery}
           onSearchChange={handleSearchChange}
           guestChatCount={guestChatCount}
@@ -410,7 +417,7 @@ function App() {
             isStreaming={isStreaming}
             onSelectPrompt={(prompt) => setInputMessage(prompt)}
             onRegenerate={() => {
-              regenerateLastResponse(selectedModel).catch(() => {});
+              regenerateLastResponse(selectedModel, { webSearch, persona }).catch(() => {});
             }}
           />
         </div>
@@ -449,6 +456,10 @@ function App() {
               isLoading={isLoading}
               isStreaming={isStreaming}
               isAnalyzing={isAnalyzing}
+              webSearch={webSearch}
+              onToggleWebSearch={() => setWebSearch((prev) => !prev)}
+              persona={persona}
+              onPersonaChange={setPersona}
               placeholder={
                 isGuest && guestChatCount >= APP_CONFIG.GUEST_CHAT_LIMIT
                   ? "Please login to continue..."
