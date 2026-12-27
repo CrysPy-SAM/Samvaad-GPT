@@ -5,7 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw, Eye, Code2, FileText } from "lucide-react";
+import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw, Eye, Code2, FileText, Globe } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
 import { formatTime } from "../../utils/formatters";
 import "katex/dist/katex.min.css";
@@ -125,6 +125,16 @@ export const Message = ({ message = {}, isUser = false, isLatest = false, onRege
   const modelUsed = message?.metadata?.model;
   const sources = Array.isArray(message?.metadata?.sources)
     ? message.metadata.sources
+    : [];
+  const webSources = Array.isArray(message?.metadata?.webSources)
+    ? message.metadata.webSources.filter((src) => {
+        try {
+          const parsed = new URL(src?.url || "");
+          return parsed.protocol === "http:" || parsed.protocol === "https:";
+        } catch {
+          return false;
+        }
+      })
     : [];
   const isStreaming = Boolean(message?.isStreaming);
   const typingDone = !isStreaming;
@@ -409,6 +419,30 @@ export const Message = ({ message = {}, isUser = false, isLatest = false, onRege
                   <span className="inline-block w-2 h-4 bg-emerald-500 ml-1 animate-pulse align-middle rounded-sm" />
                 )}
               </div>
+
+              {/* 🌐 Live Web Search Citations */}
+              {typingDone && webSources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-3">
+                  <span className="text-[11px] font-medium text-gray-500 mr-0.5">Web:</span>
+                  {webSources.map((src, wIdx) => (
+                    <a
+                      key={`${src.url}-${wIdx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] border transition-colors ${
+                        darkMode
+                          ? "bg-blue-950/30 border-blue-500/30 text-blue-300 hover:bg-blue-900/40"
+                          : "bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100"
+                      }`}
+                      title={src.url}
+                    >
+                      <Globe size={11} className="shrink-0" />
+                      <span className="max-w-[180px] truncate">{src.title}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
 
               {/* 📚 RAG Source Citations (when grounded on uploaded files) */}
               {typingDone && sources.length > 0 && (
