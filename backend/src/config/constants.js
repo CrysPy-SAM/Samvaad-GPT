@@ -26,6 +26,18 @@ export const CONSTANTS = {
     },
   },
   VALID_MODEL_MODES: ["fast", "pro", "creative", "detailed"],
+  VALID_PERSONAS: ["default", "coder", "hinglish", "tutor", "concise"],
+  PERSONA_PROMPTS: {
+    default: "",
+    coder:
+      "Respond as a Senior Principal Software Engineer. Prioritize production-grade, well-structured, secure, bug-free code, edge-case handling, and brief architectural trade-offs.",
+    hinglish:
+      "Respond in natural, friendly Hinglish (Hindi written in English script, mixed comfortably with technical English terms). Keep explanations relatable and easy to follow.",
+    tutor:
+      "Respond as a patient, encouraging teacher. Break complex ideas down step-by-step using simple analogies, worked examples, and finish with a quick check-for-understanding question.",
+    concise:
+      "Be ultra-concise and direct. Lead immediately with the answer in bullet points or 2–4 crisp lines. Skip filler introductions and fluff.",
+  },
   FILE_TYPES: {
     // Strictly match types that fileService can safely parse and validate
     ALLOWED: [
