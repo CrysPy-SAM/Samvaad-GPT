@@ -38,7 +38,14 @@ export const chatAPI = {
     return response.data;
   },
 
-  sendMessage: async (message, modelMode = "fast", threadId = null, isGuest = true, signal = null) => {
+  sendMessage: async (
+    message,
+    modelMode = "fast",
+    threadId = null,
+    isGuest = true,
+    signal = null,
+    { webSearch = false, persona = "default" } = {}
+  ) => {
     const response = await apiClient.post(
       "/chat/chat",
       {
@@ -46,6 +53,8 @@ export const chatAPI = {
         message,
         isGuest,
         modelMode,
+        ...(webSearch ? { webSearch: true } : {}),
+        ...(persona && persona !== "default" ? { persona } : {}),
       },
       { signal }
     );
@@ -59,6 +68,8 @@ export const chatAPI = {
     threadId = null,
     isGuest = true,
     regenerate = false,
+    webSearch = false,
+    persona = "default",
     signal = null,
     onMeta,
     onToken,
@@ -82,6 +93,8 @@ export const chatAPI = {
         isGuest,
         modelMode,
         ...(regenerate ? { regenerate: true } : {}),
+        ...(webSearch ? { webSearch: true } : {}),
+        ...(persona && persona !== "default" ? { persona } : {}),
       }),
       signal,
     });
