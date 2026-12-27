@@ -103,6 +103,21 @@ export const useChat = () => {
     [fetchThreads]
   );
 
+  const renameThread = useCallback(
+    async (threadId, nextTitle) => {
+      const trimmed = typeof nextTitle === "string" ? nextTitle.trim() : "";
+      if (!threadId || !trimmed) return;
+      try {
+        setError(null);
+        await chatAPI.updateThread(threadId, trimmed);
+        await fetchThreads();
+      } catch (err) {
+        setError(err.response?.data?.error || err.message || "Failed to rename chat");
+      }
+    },
+    [fetchThreads]
+  );
+
   // 🔄 Handle guest vs logged-in state transitions cleanly
   useEffect(() => {
     abortInFlight();
@@ -166,7 +181,14 @@ export const useChat = () => {
 
   // Shared real-time streaming runner for both sendMessage and regenerateLastResponse
   const runStream = useCallback(
-    async ({ message, modelMode, threadId, regenerate = false }) => {
+    async ({
+      message,
+      modelMode,
+      threadId,
+      regenerate = false,
+      webSearch = false,
+      persona = "default",
+    }) => {
       abortInFlight();
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -176,7 +198,7 @@ export const useChat = () => {
         role: "assistant",
         content: "",
         timestamp: new Date().toISOString(),
-        metadata: { model: modelMode },
+        metadata: { model: webSearch ? "pro" : modelMode },
         isStreaming: true,
       };
 
@@ -212,6 +234,8 @@ export const useChat = () => {
           threadId,
           isGuest,
           regenerate,
+          webSearch,
+          persona,
           signal: controller.signal,
           onMeta: (meta) => {
             if (!isGuest && meta.threadId) {
@@ -250,9 +274,11 @@ export const useChat = () => {
               const last = next[next.length - 1];
               if (last.role === "assistant") {
                 const sources = done.sources || done.message?.metadata?.sources || [];
+                const webSources = done.webSources || done.message?.metadata?.webSources || [];
                 const mergedMetadata = {
                   ...(done.message?.metadata || { model: done.modelUsed || modelMode }),
                   ...(sources.length > 0 ? { sources } : {}),
+                  ...(webSources.length > 0 ? { webSources } : {}),
                 };
                 next[next.length - 1] = {
                   ...last,
@@ -273,6 +299,12 @@ export const useChat = () => {
 
         if (!isGuest && (resolvedThreadId || donePayload?.threadId)) {
           await fetchThreads();
+          // Pick up the fire-and-forget smart AI title for brand-new threads
+          if (donePayload?.isNewThread) {
+            setTimeout(() => {
+              fetchThreads();
+            }, 2200);
+          }
         }
 
         return {
@@ -320,13 +352,15 @@ export const useChat = () => {
 
   // 💬 Send message using real-time SSE streaming
   const sendMessage = useCallback(
-    async (message, modelMode = "fast") => {
+    async (message, modelMode = "fast", options = {}) => {
       if (!message || !message.trim()) return null;
       return runStream({
         message,
         modelMode,
         threadId: currentThreadId,
         regenerate: false,
+        webSearch: Boolean(options.webSearch),
+        persona: options.persona || "default",
       });
     },
     [runStream, currentThreadId]
@@ -334,7 +368,7 @@ export const useChat = () => {
 
   // 🔄 Regenerate the latest assistant response without duplicating the user turn
   const regenerateLastResponse = useCallback(
-    async (modelMode = "fast") => {
+    async (modelMode = "fast", options = {}) => {
       if (isLoading || isStreaming) return null;
       const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
       if (!lastUserMsg?.content) return null;
@@ -344,6 +378,8 @@ export const useChat = () => {
         modelMode,
         threadId: currentThreadId,
         regenerate: !isGuest && Boolean(currentThreadId),
+        webSearch: Boolean(options.webSearch),
+        persona: options.persona || "default",
       });
     },
     [messages, isLoading, isStreaming, isGuest, currentThreadId, runStream]
@@ -402,6 +438,7 @@ export const useChat = () => {
     fetchThreads,
     handleSearchChange,
     togglePinThread,
+    renameThread,
     loadThread,
     createThread,
     sendMessage,
