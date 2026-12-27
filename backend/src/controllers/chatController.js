@@ -244,12 +244,17 @@ export const chatController = {
     }
   },
 
-  // ✅ Send message (guest + logged-in) with model selection
+  // ✅ Send message (guest + logged-in) with model selection, persona & optional web search
   sendMessage: async (req, res, next) => {
     try {
-      const { threadId, message, modelMode } = req.body;
+      const { threadId, message, modelMode, webSearch, persona } = req.body;
       const userId = req.user?.id || req.user?._id;
       const isAuthenticated = Boolean(userId);
+      const enableWebSearch = webSearch === true;
+      const activePersona =
+        typeof persona === "string" && CONSTANTS.VALID_PERSONAS.includes(persona)
+          ? persona
+          : "default";
 
       if (typeof message !== "string" || message.trim().length === 0) {
         throw new ApiError(400, "Message content is required");
@@ -263,11 +268,15 @@ export const chatController = {
         logger.info("Guest AI Request");
 
         const conversation = [{ role: "user", content: trimmedMessage }];
-        const selectedModel = validatedModel || "fast";
-        const assistantReply = await aiService.getAIResponse(
+        const selectedModel = enableWebSearch ? "pro" : validatedModel || "fast";
+        const aiResult = await aiService.getAIResponse(
           conversation,
-          selectedModel
+          selectedModel,
+          null,
+          { webSearch: enableWebSearch, persona: activePersona }
         );
+        const assistantReply = typeof aiResult === "string" ? aiResult : aiResult.text;
+        const webSources = typeof aiResult === "string" ? [] : aiResult.webSources || [];
 
         return res.status(200).json({
           success: true,
@@ -275,13 +284,19 @@ export const chatController = {
             role: "assistant",
             content: assistantReply,
             timestamp: new Date(),
+            metadata: {
+              model: selectedModel,
+              ...(webSources.length > 0 ? { webSources } : {}),
+            },
           },
           modelUsed: selectedModel,
+          ...(webSources.length > 0 ? { webSources } : {}),
         });
       }
 
       // 👤 Logged-in Chat Flow
       let thread;
+      let isNewThread = false;
       if (threadId) {
         if (typeof threadId !== "string") {
           throw new ApiError(400, "Invalid thread ID format");
@@ -295,6 +310,7 @@ export const chatController = {
           );
         }
       } else {
+        isNewThread = true;
         // Auto-create thread for logged-in user on first message
         const newThreadId = uuidv4();
         const user = await User.findById(userId).select("preferences.aiModel");
@@ -356,17 +372,22 @@ export const chatController = {
       }
 
       // Get AI response (throws ApiError(503) on failure — never saved to DB)
-      const assistantReply = await aiService.getAIResponse(
+      const effectiveModel = enableWebSearch ? "pro" : selectedModel;
+      const aiResult = await aiService.getAIResponse(
         conversationHistory,
-        selectedModel,
-        systemPrompt
+        effectiveModel,
+        systemPrompt,
+        { webSearch: enableWebSearch, persona: activePersona }
       );
+      const assistantReply = typeof aiResult === "string" ? aiResult : aiResult.text;
+      const webSources = typeof aiResult === "string" ? [] : aiResult.webSources || [];
       const assistantMessage = {
         role: "assistant",
         content: assistantReply.slice(0, 32000),
         metadata: {
-          model: selectedModel,
+          model: effectiveModel,
           ...(ragSources.length > 0 ? { sources: ragSources } : {}),
+          ...(webSources.length > 0 ? { webSources } : {}),
         },
       };
       thread.messages.push(assistantMessage);
@@ -380,7 +401,20 @@ export const chatController = {
       thread.updatedAt = new Date();
       await thread.save();
 
-      logger.info(`Message sent in thread: ${thread.threadId} using model: ${selectedModel}`);
+      // Non-blocking AI smart title polish for new threads
+      if (isNewThread) {
+        const createdThreadId = thread.threadId;
+        aiService.generateChatTitle(trimmedMessage).then((smartTitle) => {
+          if (smartTitle) {
+            Thread.findOneAndUpdate(
+              { threadId: createdThreadId, userId },
+              { $set: { title: smartTitle } }
+            ).catch(() => {});
+          }
+        });
+      }
+
+      logger.info(`Message sent in thread: ${thread.threadId} using model: ${effectiveModel}`);
 
       res.status(200).json({
         success: true,
@@ -392,8 +426,9 @@ export const chatController = {
         },
         threadId: thread.threadId,
         title: thread.title,
-        modelUsed: selectedModel,
+        modelUsed: effectiveModel,
         ...(ragSources.length > 0 ? { sources: ragSources } : {}),
+        ...(webSources.length > 0 ? { webSources } : {}),
       });
     } catch (err) {
       next(err);
@@ -411,10 +446,15 @@ export const chatController = {
     };
 
     try {
-      const { threadId, message, modelMode, regenerate } = req.body;
+      const { threadId, message, modelMode, regenerate, webSearch, persona } = req.body;
       const userId = req.user?.id || req.user?._id;
       const isAuthenticated = Boolean(userId);
       const isRegenerate = regenerate === true;
+      const enableWebSearch = webSearch === true;
+      const activePersona =
+        typeof persona === "string" && CONSTANTS.VALID_PERSONAS.includes(persona)
+          ? persona
+          : "default";
 
       if (typeof message !== "string" || message.trim().length === 0) {
         throw new ApiError(400, "Message content is required");
@@ -424,7 +464,8 @@ export const chatController = {
       const validatedModel = validateModelMode(modelMode);
 
       let thread = null;
-      let selectedModel = validatedModel || "fast";
+      let isNewThread = false;
+      let selectedModel = enableWebSearch ? "pro" : validatedModel || "fast";
       let conversationHistory = [];
       let userMessageText = trimmedMessage;
 
@@ -450,6 +491,7 @@ export const chatController = {
           if (isRegenerate) {
             throw new ApiError(400, "threadId is required to regenerate a message");
           }
+          isNewThread = true;
           const user = await User.findById(userId).select("preferences.aiModel");
           const preferredModel = validatedModel || user?.preferences?.aiModel || "fast";
           thread = new Thread({
@@ -545,12 +587,15 @@ export const chatController = {
           }
         }
 
+        const effectiveModel = enableWebSearch ? "pro" : selectedModel;
         const result = await aiService.streamAIResponse(
           conversationHistory,
-          selectedModel,
+          effectiveModel,
           {
             signal: abortController.signal,
             systemPrompt,
+            webSearch: enableWebSearch,
+            persona: activePersona,
             onChunk: (token) => {
               writeSSE({ type: "token", content: token });
             },
@@ -563,9 +608,11 @@ export const chatController = {
         }
 
         const safeReply = result.text.slice(0, 32000);
+        const webSources = Array.isArray(result.webSources) ? result.webSources : [];
         const msgMetadata = {
-          model: selectedModel,
+          model: effectiveModel,
           ...(ragSources.length > 0 ? { sources: ragSources } : {}),
+          ...(webSources.length > 0 ? { webSources } : {}),
         };
         const assistantMessage = {
           role: "assistant",
@@ -594,12 +641,26 @@ export const chatController = {
         writeSSE({
           type: "done",
           message: assistantMessage,
-          ...(thread ? { threadId: thread.threadId, title: thread.title } : {}),
-          modelUsed: selectedModel,
+          ...(thread ? { threadId: thread.threadId, title: thread.title, isNewThread } : {}),
+          modelUsed: effectiveModel,
           ...(ragSources.length > 0 ? { sources: ragSources } : {}),
+          ...(webSources.length > 0 ? { webSources } : {}),
         });
 
         if (!res.writableEnded) res.end();
+
+        // Fire-and-forget smart 3–5 word title generation (0ms latency added to user stream)
+        if (thread && isNewThread) {
+          const createdThreadId = thread.threadId;
+          aiService.generateChatTitle(userMessageText).then((smartTitle) => {
+            if (smartTitle) {
+              Thread.findOneAndUpdate(
+                { threadId: createdThreadId, userId },
+                { $set: { title: smartTitle } }
+              ).catch(() => {});
+            }
+          });
+        }
       } finally {
         res.off("close", onClose);
       }
