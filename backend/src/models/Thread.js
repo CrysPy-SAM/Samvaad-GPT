@@ -27,6 +27,11 @@ const MessageSchema = new mongoose.Schema({
             chunkIndex: Number,
             score: Number,
             _id: false
+        }],
+        webSources: [{
+            title: String,
+            url: String,
+            _id: false
         }]
     }
 }, { _id: true });
