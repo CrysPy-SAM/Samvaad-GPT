@@ -1,5 +1,5 @@
-import React from "react";
-import { Plus, Trash2, MessageSquare, Lock, X, Search, Pin } from "lucide-react";
+import React, { useState } from "react";
+import { Plus, Trash2, MessageSquare, Lock, X, Search, Pin, Pencil, Check } from "lucide-react";
 import { APP_CONFIG } from "../../utils/constants";
 import { useAuth } from "../../hooks/useAuth";
 import { useTheme } from "../../hooks/useTheme";
@@ -11,6 +11,7 @@ export const Sidebar = ({
   onSelectThread,
   onDeleteThread,
   onTogglePin,
+  onRenameThread,
   searchQuery = "",
   onSearchChange,
   guestChatCount,
@@ -20,6 +21,22 @@ export const Sidebar = ({
 }) => {
   const { isGuest } = useAuth();
   const { darkMode } = useTheme();
+  const [editingThreadId, setEditingThreadId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState("");
+
+  const startRename = (thread, e) => {
+    e.stopPropagation();
+    setEditingThreadId(thread.threadId);
+    setEditingTitle(thread.title || "");
+  };
+
+  const commitRename = async (threadId) => {
+    const trimmed = editingTitle.trim();
+    setEditingThreadId(null);
+    if (trimmed && onRenameThread) {
+      await onRenameThread(threadId, trimmed);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full w-full select-none">
@@ -194,7 +211,59 @@ export const Sidebar = ({
                     }`}
                   />
                 )}
-                <span className="flex-1 truncate text-xs">{thread.title}</span>
+                {editingThreadId === thread.threadId ? (
+                  <div
+                    className="flex-1 flex items-center gap-1 min-w-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="text"
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitRename(thread.threadId);
+                        if (e.key === "Escape") setEditingThreadId(null);
+                      }}
+                      onBlur={() => commitRename(thread.threadId)}
+                      maxLength={200}
+                      autoFocus
+                      aria-label="Rename chat"
+                      className={`flex-1 min-w-0 px-1.5 py-0.5 rounded text-xs border outline-none ${
+                        darkMode
+                          ? "bg-[#181818] border-emerald-500/60 text-white"
+                          : "bg-white border-emerald-500 text-gray-900"
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitRename(thread.threadId)}
+                      className="p-0.5 text-emerald-500 cursor-pointer shrink-0"
+                      aria-label="Save chat title"
+                    >
+                      <Check size={13} />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="flex-1 truncate text-xs">{thread.title}</span>
+                )}
+
+                {/* Rename button */}
+                {onRenameThread && editingThreadId !== thread.threadId && (
+                  <button
+                    type="button"
+                    onClick={(e) => startRename(thread, e)}
+                    className={`p-1 rounded-lg transition-all shrink-0 cursor-pointer ${
+                      darkMode
+                        ? "hover:bg-white/10 text-gray-400 hover:text-emerald-400 opacity-70 sm:opacity-0 sm:group-hover:opacity-100"
+                        : "hover:bg-gray-200 text-gray-400 hover:text-emerald-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100"
+                    }`}
+                    title="Rename chat"
+                    aria-label="Rename chat"
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
 
                 {/* Pin / Unpin button */}
                 {onTogglePin && (
