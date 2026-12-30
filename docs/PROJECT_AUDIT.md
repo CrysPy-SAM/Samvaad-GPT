@@ -208,7 +208,7 @@ flowchart TD
 
 ---
 
-## 5. Database & Data Modeling Audit
+## 5. Database and Data Modeling Audit
 
 ### 5.1 MongoDB Embedded Document Anti-Pattern
 - **Location:** `backend/src/models/Thread.js`, lines 41–50:
