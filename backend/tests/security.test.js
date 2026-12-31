@@ -161,5 +161,15 @@ describe("Security & Configuration Tests", () => {
     assert.equal(resBadModel.status, 400);
     assert.match(resBadModel.body.error, /Invalid model mode/i);
   });
+
+  it("Edit & Resend Validation: rejects invalid editMessageIndex values with 400", async () => {
+    for (const badIndex of [-1, 1.5, "0", 1000]) {
+      const res = await request(app)
+        .post("/api/chat/stream")
+        .send({ message: "edited prompt", editMessageIndex: badIndex });
+      assert.equal(res.status, 400);
+      assert.match(res.body.error, /editMessageIndex/i);
+    }
+  });
 });
 

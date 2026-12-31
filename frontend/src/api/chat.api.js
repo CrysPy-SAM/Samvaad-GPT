@@ -68,6 +68,7 @@ export const chatAPI = {
     threadId = null,
     isGuest = true,
     regenerate = false,
+    editMessageIndex = null,
     webSearch = false,
     persona = "default",
     signal = null,
@@ -93,6 +94,9 @@ export const chatAPI = {
         isGuest,
         modelMode,
         ...(regenerate ? { regenerate: true } : {}),
+        ...(Number.isInteger(editMessageIndex) && editMessageIndex >= 0
+          ? { editMessageIndex }
+          : {}),
         ...(webSearch ? { webSearch: true } : {}),
         ...(persona && persona !== "default" ? { persona } : {}),
       }),

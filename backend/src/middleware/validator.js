@@ -6,7 +6,7 @@ const PHONE_DIGITS_REGEX = /^\+?\d[\d\s\-()]{8,20}$/;
 const THREAD_ID_REGEX = /^[a-zA-Z0-9_-]{8,80}$/;
 
 export const validateChatMessage = (req, res, next) => {
-  const { message, modelMode, threadId, webSearch, persona } = req.body;
+  const { message, modelMode, threadId, webSearch, persona, editMessageIndex } = req.body;
 
   if (!message || typeof message !== "string") {
     return next(new ApiError(400, "Message is required and must be a string"));
@@ -47,6 +47,14 @@ export const validateChatMessage = (req, res, next) => {
     (typeof persona !== "string" || !CONSTANTS.VALID_PERSONAS.includes(persona))
   ) {
     return next(new ApiError(400, "Invalid persona specified"));
+  }
+
+  if (
+    editMessageIndex !== undefined &&
+    editMessageIndex !== null &&
+    (!Number.isInteger(editMessageIndex) || editMessageIndex < 0 || editMessageIndex >= 1000)
+  ) {
+    return next(new ApiError(400, "editMessageIndex must be a non-negative integer"));
   }
 
   next();

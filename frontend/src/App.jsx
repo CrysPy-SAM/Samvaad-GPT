@@ -50,6 +50,7 @@ function App() {
     sendMessage,
     stopGenerating,
     regenerateLastResponse,
+    editAndResendMessage,
     deleteThread,
     setMessages,
     setCurrentThreadId,
@@ -418,6 +419,9 @@ function App() {
             onSelectPrompt={(prompt) => setInputMessage(prompt)}
             onRegenerate={() => {
               regenerateLastResponse(selectedModel, { webSearch, persona }).catch(() => {});
+            }}
+            onEditMessage={(index, newText) => {
+              editAndResendMessage(index, newText, selectedModel, { webSearch, persona }).catch(() => {});
             }}
           />
         </div>

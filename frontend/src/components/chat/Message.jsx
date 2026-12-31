@@ -5,7 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw, Eye, Code2, FileText, Globe } from "lucide-react";
+import { Volume2, VolumeX, Copy, Check, Terminal, User, Sparkles, RotateCcw, Eye, Code2, FileText, Globe, Pencil } from "lucide-react";
 import { useTheme } from "../../hooks/useTheme";
 import { formatTime } from "../../utils/formatters";
 import "katex/dist/katex.min.css";
@@ -116,13 +116,22 @@ const CodeBlock = ({ language, value, darkMode }) => {
   );
 };
 
-export const Message = ({ message = {}, isUser = false, isLatest = false, onRegenerate = null }) => {
+export const Message = ({
+  message = {},
+  isUser = false,
+  isLatest = false,
+  onRegenerate = null,
+  onEdit = null,
+}) => {
   const { darkMode } = useTheme();
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftContent, setDraftContent] = useState("");
   const content = message?.content || "";
   const timestamp = message?.timestamp;
   const modelUsed = message?.metadata?.model;
+  const isEdited = Boolean(message?.metadata?.edited);
   const sources = Array.isArray(message?.metadata?.sources)
     ? message.metadata.sources
     : [];
@@ -219,16 +228,103 @@ export const Message = ({ message = {}, isUser = false, isLatest = false, onRege
         {/* Message Content Container */}
         <div className={`min-w-0 flex-1 ${isUser ? "flex justify-end" : ""}`}>
           {isUser ? (
-            /* User Message Bubble */
-            <div
-              className={`px-3.5 sm:px-5 py-2 sm:py-3 rounded-2xl sm:rounded-3xl text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm ${
-                darkMode
-                  ? "bg-[#2f2f2f] text-gray-100"
-                  : "bg-blue-600 text-white"
-              }`}
-            >
-              {content}
-            </div>
+            /* User Message Bubble with Inline Edit & Resend */
+            isEditing ? (
+              <div
+                className={`w-full min-w-[240px] sm:min-w-[360px] p-3 rounded-2xl border shadow-md ${
+                  darkMode
+                    ? "bg-[#262626] border-emerald-500/50 text-gray-100"
+                    : "bg-white border-emerald-500 text-gray-900"
+                }`}
+              >
+                <textarea
+                  value={draftContent}
+                  onChange={(e) => setDraftContent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      const trimmed = draftContent.trim();
+                      if (trimmed) {
+                        setIsEditing(false);
+                        onEdit(trimmed);
+                      }
+                    } else if (e.key === "Escape") {
+                      setIsEditing(false);
+                    }
+                  }}
+                  maxLength={4000}
+                  rows={3}
+                  autoFocus
+                  aria-label="Edit message"
+                  className={`w-full bg-transparent outline-none resize-none text-sm leading-relaxed ${
+                    darkMode ? "text-gray-100" : "text-gray-900"
+                  }`}
+                />
+                <div className="flex items-center justify-end gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(false)}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                      darkMode
+                        ? "bg-white/10 hover:bg-white/15 text-gray-300"
+                        : "bg-gray-100 hover:bg-gray-200 text-gray-700"
+                    }`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = draftContent.trim();
+                      if (trimmed) {
+                        setIsEditing(false);
+                        onEdit(trimmed);
+                      }
+                    }}
+                    disabled={!draftContent.trim()}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    Save & Send
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="group flex flex-col items-end gap-1 max-w-full">
+                <div
+                  className={`px-3.5 sm:px-5 py-2 sm:py-3 rounded-2xl sm:rounded-3xl text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm ${
+                    darkMode
+                      ? "bg-[#2f2f2f] text-gray-100"
+                      : "bg-blue-600 text-white"
+                  }`}
+                >
+                  {content}
+                </div>
+                <div className="flex items-center gap-2 px-1">
+                  {isEdited && (
+                    <span className="text-[10px] text-gray-500 italic">edited</span>
+                  )}
+                  {typeof onEdit === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftContent(content);
+                        setIsEditing(true);
+                      }}
+                      className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded transition-all cursor-pointer opacity-70 sm:opacity-0 sm:group-hover:opacity-100 ${
+                        darkMode
+                          ? "text-gray-400 hover:text-emerald-400 hover:bg-white/5"
+                          : "text-gray-500 hover:text-emerald-600 hover:bg-gray-100"
+                      }`}
+                      title="Edit and resend message"
+                      aria-label="Edit and resend message"
+                    >
+                      <Pencil size={11} />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
           ) : (
             /* Assistant Message Layout (Full reading width, ChatGPT typography) */
             <div

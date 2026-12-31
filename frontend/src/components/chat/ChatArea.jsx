@@ -11,6 +11,7 @@ export const ChatArea = ({
   isStreaming = false,
   onSelectPrompt,
   onRegenerate,
+  onEditMessage,
 }) => {
   const { darkMode } = useTheme();
   const { isGuest } = useAuth();
@@ -142,6 +143,11 @@ export const ChatArea = ({
             onRegenerate={
               !isLoading && !isStreaming && idx === messages.length - 1 && msg.role === "assistant"
                 ? onRegenerate
+                : null
+            }
+            onEdit={
+              !isLoading && !isStreaming && msg.role === "user" && typeof onEditMessage === "function"
+                ? (newText) => onEditMessage(idx, newText)
                 : null
             }
           />

@@ -179,13 +179,14 @@ export const useChat = () => {
     [fetchThreads]
   );
 
-  // Shared real-time streaming runner for both sendMessage and regenerateLastResponse
+  // Shared real-time streaming runner for sendMessage, regenerate, and edit-and-resend
   const runStream = useCallback(
     async ({
       message,
       modelMode,
       threadId,
       regenerate = false,
+      editMessageIndex = null,
       webSearch = false,
       persona = "default",
     }) => {
@@ -193,6 +194,7 @@ export const useChat = () => {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      const isEdit = Number.isInteger(editMessageIndex) && editMessageIndex >= 0;
       const trimmedMsg = message.trim();
       const streamPlaceholder = {
         role: "assistant",
@@ -206,7 +208,19 @@ export const useChat = () => {
       setIsLoading(true);
       setIsStreaming(false);
 
-      if (regenerate) {
+      if (isEdit) {
+        // Truncate UI messages from edited user turn onward and replace with edited message + fresh stream placeholder
+        setMessages((prev) => [
+          ...prev.slice(0, editMessageIndex),
+          {
+            role: "user",
+            content: trimmedMsg,
+            timestamp: new Date().toISOString(),
+            metadata: { edited: true, editedAt: new Date().toISOString() },
+          },
+          streamPlaceholder,
+        ]);
+      } else if (regenerate) {
         // Replace trailing assistant bubble with fresh streaming placeholder
         setMessages((prev) => {
           const base =
@@ -234,6 +248,7 @@ export const useChat = () => {
           threadId,
           isGuest,
           regenerate,
+          editMessageIndex: !isGuest && isEdit ? editMessageIndex : null,
           webSearch,
           persona,
           signal: controller.signal,
@@ -385,6 +400,26 @@ export const useChat = () => {
     [messages, isLoading, isStreaming, isGuest, currentThreadId, runStream]
   );
 
+  // ✏️ Edit any user message in place, truncate downstream turns, and stream a fresh reply
+  const editAndResendMessage = useCallback(
+    async (index, newContent, modelMode = "fast", options = {}) => {
+      if (isLoading || isStreaming) return null;
+      if (!Number.isInteger(index) || index < 0 || index >= messages.length) return null;
+      if (messages[index]?.role !== "user") return null;
+      if (typeof newContent !== "string" || !newContent.trim()) return null;
+
+      return runStream({
+        message: newContent.trim(),
+        modelMode,
+        threadId: currentThreadId,
+        editMessageIndex: index,
+        webSearch: Boolean(options.webSearch),
+        persona: options.persona || "default",
+      });
+    },
+    [messages, isLoading, isStreaming, currentThreadId, runStream]
+  );
+
   const deleteThread = useCallback(
     async (threadId) => {
       try {
@@ -444,6 +479,7 @@ export const useChat = () => {
     sendMessage,
     stopGenerating,
     regenerateLastResponse,
+    editAndResendMessage,
     deleteThread,
     setMessages,
     setCurrentThreadId,

@@ -446,10 +446,20 @@ export const chatController = {
     };
 
     try {
-      const { threadId, message, modelMode, regenerate, webSearch, persona } = req.body;
+      const {
+        threadId,
+        message,
+        modelMode,
+        regenerate,
+        webSearch,
+        persona,
+        editMessageIndex,
+      } = req.body;
       const userId = req.user?.id || req.user?._id;
       const isAuthenticated = Boolean(userId);
       const isRegenerate = regenerate === true;
+      const isEdit =
+        Number.isInteger(editMessageIndex) && editMessageIndex >= 0;
       const enableWebSearch = webSearch === true;
       const activePersona =
         typeof persona === "string" && CONSTANTS.VALID_PERSONAS.includes(persona)
@@ -488,8 +498,11 @@ export const chatController = {
             );
           }
         } else {
-          if (isRegenerate) {
-            throw new ApiError(400, "threadId is required to regenerate a message");
+          if (isRegenerate || isEdit) {
+            throw new ApiError(
+              400,
+              `threadId is required to ${isEdit ? "edit" : "regenerate"} a message`
+            );
           }
           isNewThread = true;
           const user = await User.findById(userId).select("preferences.aiModel");
@@ -505,7 +518,26 @@ export const chatController = {
           });
         }
 
-        if (isRegenerate) {
+        if (isEdit) {
+          if (
+            editMessageIndex >= thread.messages.length ||
+            thread.messages[editMessageIndex].role !== "user"
+          ) {
+            throw new ApiError(400, "Invalid user message index to edit");
+          }
+          // Truncate conversation from the edited user message onward and re-branch cleanly
+          thread.messages = thread.messages.slice(0, editMessageIndex);
+          thread.messages.push({
+            role: "user",
+            content: trimmedMessage,
+            timestamp: new Date(),
+            metadata: {
+              edited: true,
+              editedAt: new Date(),
+            },
+          });
+          userMessageText = trimmedMessage;
+        } else if (isRegenerate) {
           // Pop trailing assistant turn so we regenerate without duplicating the user turn
           if (
             thread.messages.length > 0 &&
